@@ -74,6 +74,12 @@ and Ninny is the tool that touches files.
    outside the code repository, following the existing convention.
 3. A slice is never identified by its position in a list, and no operation may depend on reading a
    list by index. Reordering or inserting must be unable to shift another slice's identity.
+4. **Every directory is its own setting** -- briefs, queue, claimed, done, failed. Each may be an
+   absolute path or relative to the repository root, and each may lie inside or outside the tree.
+   The defaults match the existing layout, so a project that keeps it gets an almost empty config.
+5. When a directory lies **inside** the working tree, writing to it is a write during a gate that
+   may require a quiet tree. The tool must either have that directory ignored by the clean-tree
+   check or refuse to write while a gate runs -- and it must say which arrangement is in force.
 
 ### FR-2 Batch membership and lifecycle
 
@@ -216,6 +222,21 @@ and Ninny is the tool that touches files.
    the cost the branch split exists to avoid. Its known price is attribution -- a defect they catch
    at the landing has the whole batch beneath it -- and the repair is a new commit on `dev`, the
    failing stage re-run alone, then the full gate again.
+5. **A branch is a place, named either literally or from a template** -- `work = "dev"`, or
+   `work = "feature/{slug}"` for a project that names a branch after its feature. There are no
+   patterns: a literal, or a template with `{id}` and `{slug}`. The name is resolved once, when the
+   slice is created, and frozen into the record, so a later change of convention never
+   re-interprets an old slice or moves a branch that already exists.
+6. Two shapes are supported, and they are not the same workflow:
+   - **shared work branch** (PROTEKT): slices accumulate on `dev`, one gate, one landing;
+   - **per-slice branch** (feature-named projects): each slice lands separately, so a batch's
+     landing is as many merges as it has slices, and the batch-wide verdict covers one branch at a
+     time. Version one supports the first; the fields that describe the second are already in the
+     record, so adding it is not a redesign.
+7. **The convention is stated twice, on purpose, in two languages.** The project's `AGENTS.md` says
+   it in prose -- the form a human or an agent reads -- and `workflow.toml` carries the same rule in
+   the machine form. The tool never parses the prose; it prints its own resolved policy, so a
+   mismatch between the two is visible rather than silent.
 
 ### FR-9 Recovering from a dead run
 
@@ -250,6 +271,11 @@ and Ninny is the tool that touches files.
 7. KitCI carries two kinds of pipeline, and never confuses them: **slicing**, which writes the
    working tree and may commit, and **gating**, which reads a commit and requires the tree to be
    quiet. A gate run refuses a stage that dirties the tree.
+8. **KitWorkflow gates; it does not judge.** Every decision it makes is a predicate over recorded
+   facts -- a verdict exists for this hash, the tree is clean, the budget is spent, the queue is
+   non-empty. A predicate is repeatable and can be shown to a reader. Quality is never decided by
+   the tool: a diff's goodness is the gate's or the driver's, and an opinion from a model is
+   recorded as a proposal (FR-10.6), never as a decision.
 
 ## 5. Non-functional requirements
 
@@ -295,6 +321,11 @@ KitWorkflow's operator is an AI agent. Therefore:
    hard-coded in the tool.
 3. Nothing in the tool may assume a particular coding agent, a particular harness, or a particular
    vendor's model names.
+4. **Configuration holds closed vocabulary, literals and templates -- never patterns.** A rule that
+   would need a regular expression is the wrong shape: either the tool should support the concept
+   directly (a field, an enum, a `{slug}` template), or the agent should apply the convention and
+   hand the tool a literal. A pattern in config is a rule with two possible readings and no error
+   when it silently stops matching.
 
 ## 6. Invariants
 
@@ -320,9 +351,9 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
   Ninny**. KitWorkflow **picks what runs next**; KitCI executes one slice at a time; the driver may
   override at any point (FR-10). Its autonomy is bounded by the record and by the override, not by
   abstaining from the choice.
-- **Q-2 (blocking)** Is the record's storage the existing on-disk layout (briefs, queue, claimed,
-  done, failed), adopted as the format, or a new store with the old layout generated? *Assumed:*
-  adopt the existing layout.
+- **Q-2 (answered)** Storage. Answered 2026-12-07 (owner): adopt the existing directory layout, with
+  every directory independently overridable and allowed either inside or outside the repository
+  (FR-1.4, FR-1.5).
 - **Q-3 (defaulted)** Reordering is within the coming-up list. Moving a slice between batches is a
   separate promote/demote verb. *Assumed:* yes.
 - **Q-4 (defaulted)** Model assignment granularity is task kind plus an optional per-slice
@@ -347,9 +378,10 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
   model.
 - **Q-11 (blocking)** The shape of "coming up": one standing backlog from which a batch is drawn,
   or a queue that belongs to a batch. Reordering, and promote/demote, mean different things in each.
-- **Q-12 (blocking)** Sequencing against KitCI. FR-5.6 requires a machine-readable run record and
-  forbids parsing logs, so either the KitCI change lands first or version one ships with less
-  evidence than this document demands. Which?
+- **Q-12 (answered)** Expanding KitCI. Answered 2026-12-07 (owner): KitCI is language-agnostic and
+  may be expanded, but every new feature must be generic. Two are needed -- a machine-readable run
+  record keyed by stage name, so a verdict is never read out of prose, and a generic pipeline
+  runner, so slicing and gating are configurations rather than code paths (FR-5.6, FR-10.7).
 - **Q-13 (defaulted)** Slice ids are global, monotonic and immutable once created, and never reused
   (`G54`, `G55`). *Assumed:* yes.
 - **Q-14 (defaulted)** Retry policy: two attempts, the second escalating one tier, then the slice is
@@ -363,9 +395,12 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
   told afterwards with the two hashes. *Assumed:* yes.
 - **Q-19 (defaulted)** A slice may be SPLIT into two, with both ids recorded and the original
   marked superseded; merging two slices is out of scope for version one.
+- **Q-20 (defaulted)** Version one supports the shared-work-branch shape only. The per-slice,
+  feature-named shape is described in the record from the start (FR-8.5, FR-8.6) but its landing --
+  one merge per slice -- is added after PROTEKT has run a batch. *Assumed:* yes.
 
-The first implementation round needs Q-1, Q-2, Q-9, Q-10, Q-11 and Q-12 answered. The rest can be
-defaulted and revised when the first slices are run.
+The first implementation round needs Q-11 and Q-9 answered. Everything else is defaulted and will be
+revised when the first slices are run.
 
 ## 8. Provenance
 
