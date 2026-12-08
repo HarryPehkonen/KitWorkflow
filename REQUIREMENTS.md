@@ -91,6 +91,11 @@ and Ninny is the tool that touches files.
    explicit act (a named command), never a silent edit, and the record must say it happened.
 4. When a round becomes several landings, the landing boundaries are recorded and reported, so a
    reader can tell which push carries which slices.
+5. **A batch may carry a close condition the driver supplied** -- a time, a set of slices, or "when
+   the queue is empty". Arming the condition is the driver's act; honouring it is the tool's, and
+   the moment it fired is recorded with the batch. With no condition armed, only the driver closes a
+   batch. This is how "the long gate at the end of the day, so `main` has the day's code" is
+   expressed without a scheduler the tool invented.
 
 ### FR-3 Reordering coming-up slices
 
@@ -144,10 +149,11 @@ and Ninny is the tool that touches files.
 13. The tag may be corrected while the brief is being written, when the tree shows the slice is
     harder than declared. A correction is recorded as an amendment with its evidence, not applied
     silently.
-14. **A metered backend carries a stated budget** -- input budget, tool-call budget, attempt budget
-    -- and stops cleanly when it is reached, recording a partial. A flat-rate backend may run
-    unbudgeted. The budget is part of the binding, so it can be seen before the run and audited
-    after it.
+14. **A metered backend carries a stated budget as a threshold, not a stop.** Reaching it records the
+    spend and raises an alert, and the work runs to completion -- a slice is never left half-done and
+    a batch is never abandoned because a number was reached. The overage is put to the driver at the
+    next turn boundary, before any further dispatch. Nothing stops unannounced, and nothing
+    continues silently.
 15. **KitWorkflow holds no coding harness.** It resolves a binding and calls KitCI, which runs the
     slice through Ninny; the adapter's identity and version are recorded. Its own model use is
     limited to its process duties (FR-10.6), and the tool writes the record -- a model's output is
@@ -237,6 +243,11 @@ and Ninny is the tool that touches files.
    it in prose -- the form a human or an agent reads -- and `workflow.toml` carries the same rule in
    the machine form. The tool never parses the prose; it prints its own resolved policy, so a
    mismatch between the two is visible rather than silent.
+8. **The branch shape is chosen by the driver's agent**, not assumed by the tool. The agent reads the
+   project's convention and writes the shape into the config; the tool validates it and prints it.
+   Config the tool cannot honour is refused, never approximated. A batch's gate can then be aimed at
+   a time, so that "the long gate in the evening, latest code in `main` each day" is a decision the
+   driver made rather than a schedule the tool invented.
 
 ### FR-9 Recovering from a dead run
 
@@ -272,7 +283,7 @@ and Ninny is the tool that touches files.
    working tree and may commit, and **gating**, which reads a commit and requires the tree to be
    quiet. A gate run refuses a stage that dirties the tree.
 8. **KitWorkflow gates; it does not judge.** Every decision it makes is a predicate over recorded
-   facts -- a verdict exists for this hash, the tree is clean, the budget is spent, the queue is
+   facts -- a verdict exists for this hash, the tree is clean, the budget threshold was reached, the queue is
    non-empty. A predicate is repeatable and can be shown to a reader. Quality is never decided by
    the tool: a diff's goodness is the gate's or the driver's, and an opinion from a model is
    recorded as a proposal (FR-10.6), never as a decision.
@@ -397,6 +408,26 @@ nothing about it. Every rule below applies to every verb and every guard.
    mutation, its expected red set and its actual red set are recorded in a mutation list kept beside
    the tests, so the next reader can see which rules have been tried in earnest.
 
+### NFR-5 An agent can work with it quickly and easily
+
+This is the quality bar, and it is measured rather than asserted.
+
+1. **A cold agent completes the standard loop unaided** -- read status, queue a slice, run it, read
+   the verdict, land it -- using only this repository's own documents and `--help`, with no prior
+   knowledge of the project it is driving and without asking a question.
+2. **Measured and recorded**: the wall-clock time and the number of commands go in
+   `docs/COLD-START.md`, and the rehearsal is re-run whenever the interface changes. KitCI's own
+   `docs/FOR-AGENTS.md` experiment -- a cold agent, no docs, one minute -- is the precedent to copy.
+3. **One obvious path.** Few verbs, one way to do each thing. A new verb must either replace an old
+   one or name what it removes.
+4. **Every command says what it did and what is next.** Every error names the guard, the object's
+   state, and the exact command that resolves it.
+5. **`next` is a verb.** One command answers "what should I do now". It may answer "nothing"; it may
+   not be wrong.
+6. **A scratch example ships** -- a runnable example repository with a fake remote, so an agent can
+   practise the whole loop without touching a real record.
+7. The help text never requires the driving project's vocabulary to be understood.
+
 ## 6. Invariants
 
 These are stated separately because a violation of any one makes the rest worthless.
@@ -440,15 +471,19 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
   (FR-4.12), which is listed with the other derived items below.
 - **Q-8 (defaulted)** The difficulty vocabulary. *Assumed:* `design`, `diagnose`, `mechanical`, as
   in FR-4.12. Adding a tag is a requirements change, so the set stays small.
-- **Q-9 (open)** Whether a metered brief-writing run may spend across attempts without a human
-  present, or stops at the budget and waits. *Assumed:* stops and records a partial.
+- **Q-9 (answered)** What a metered budget does when it is reached. Answered 2026-12-07 (owner): it
+  does **not** stop the work. The run finishes, the spend is recorded, and the driver is alerted at
+  the next turn boundary before anything else is dispatched (FR-4.14). Stopping on spend is not an
+  acceptable outcome.
 - **Q-10 (answered)** Branch model. Answered 2026-12-07 (owner): slices are committed on **`dev`**,
   the sanitizers run once at the end of the batch, and the gated commit is fast-forwarded into
   **`main`**. The separation exists only to lower the number of TSan runs; it is not for release
   isolation or parallel work. "Staging" is a transport ref for a remote runner, not a branch in the
   model.
-- **Q-11 (blocking)** The shape of "coming up": one standing backlog from which a batch is drawn,
-  or a queue that belongs to a batch. Reordering, and promote/demote, mean different things in each.
+- **Q-11 (answered)** Shape of "coming up". Answered 2026-12-07 (owner): ONE standing backlog, from
+  which a batch is opened explicitly. The driver decides when a batch closes -- "the long gate
+  towards the end of the day, so we end up with the latest code in `main` each day" is a close
+  condition the driver arms, not a schedule the tool invents (FR-2.5).
 - **Q-12 (answered)** Expanding KitCI. Answered 2026-12-07 (owner): KitCI is language-agnostic and
   may be expanded, but every new feature must be generic. Two are needed -- a machine-readable run
   record keyed by stage name, so a verdict is never read out of prose, and a generic pipeline
@@ -470,8 +505,8 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
   feature-named shape is described in the record from the start (FR-8.5, FR-8.6) but its landing --
   one merge per slice -- is added after PROTEKT has run a batch. *Assumed:* yes.
 
-The first implementation round needs Q-11 and Q-9 answered. Everything else is defaulted and will be
-revised when the first slices are run.
+**No blocking questions remain.** Q-3 to Q-8 and Q-13 to Q-20 are defaulted, and will be revised when
+the first slices are run rather than held up beforehand.
 
 ## 8. Provenance
 
@@ -493,11 +528,19 @@ The architecture is the owner's, given on 2026-12-07 and recorded in FR-10: **dr
 and the driver free to override. That ruling replaces an earlier proposal of the assistant's that
 KitWorkflow should execute but never decide.
 
+Four more rulings of the same date: a budget is a **threshold and an alert, never a stop**
+(FR-4.14); a batch closes on a **condition the driver arms** (FR-2.5); the **branch shape is written
+by the driver's agent**, so "gate in the evening, latest code in `main` daily" is a decision rather
+than a default (FR-8.8); and **an agent must be able to work with it quickly and easily**, which
+NFR-5 turns into a measured cold-start rehearsal rather than a hope. The owner also retired
+PROTEKT's `THE-RUNBOOK.md`, on the ground that a script can be self-documenting and a second
+description only drifts.
+
 The following are **derived** proposals of the assistant and carry no authority until the owner
 confirms them: the four-way failure taxonomy (FR-6), verdict binding by hash (FR-5), the atomic
 claim and lease (FR-9), the exit-code scheme (NFR-1.3), the capabilities verb (NFR-1.4), the
 `workflow.toml` split (NFR-3.1), the mechanical brief check (FR-4.11), the difficulty tag and its
-table (FR-4.12), the metered budget (FR-4.14), the two pipeline kinds inside KitCI (FR-10.7), the
+table (FR-4.12), the threshold budget (FR-4.14), the two pipeline kinds inside KitCI (FR-10.7), the
 rule that a model may propose but not write the record (FR-10.6), and every open question's assumed
 answer.
 
