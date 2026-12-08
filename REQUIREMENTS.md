@@ -99,8 +99,24 @@ claim, and what is therefore permitted.
    requested. A request is not evidence of a run.
 5. Escalation is a recorded decision: a retried slice may be assigned a stronger model, and the
    record must show the attempt number and what evidence justified the escalation.
-6. Cost shape is part of the record: a task bound to a flat-fee model and a task bound to a
-   token-billed model are not interchangeable, and the record must make the distinction visible.
+6. Cost shape is part of the record: a task bound to a flat-rate model and a task bound to a
+   token-metered model are not interchangeable, and the record must state which it was.
+7. A binding names three things: the backend (the harness or provider), the model, and the billing
+   mode (flat rate or metered). The same model reached through two backends is two bindings.
+8. **Role policy is enforceable.** Configuration may restrict a backend to one task kind -- the
+   owner's ruling is that Anthropic models write briefs and nothing else. A configuration that
+   violates the rule is refused at load, and a dispatch naming a forbidden pairing is refused before
+   it starts. The policy is data, so changing it is a visible edit, not a code change.
+9. **A brief is passed as a file, never paraphrased.** Dispatch takes the brief's path. No
+   component rewrites, condenses or re-summarises a brief on its way to a delegate, so a weaker
+   model in the orchestrator cannot degrade the instruction it is carrying.
+10. **The judgement the process depends on is enforced by the tool, not by the model.** A cheap
+    conversational model is safe only where the invariants hold the judgement: verdicts bound to a
+    hash, state read back from the record, and a brief checked mechanically before it is used. Any
+    capability bought with a stronger model is named in the record as such.
+11. A brief is checked mechanically before dispatch: a must-list of required strings, ASCII-only
+    bytes, the sentinel as the final line, and a size comparison against a known-good neighbour. The
+    check is a refusal, not a warning.
 
 ### FR-5 Gate invocation and verdict binding
 
@@ -227,9 +243,12 @@ These are stated separately because a violation of any one makes the rest worthl
 
 Each is recorded with the answer currently assumed, so silence is a decision rather than a hole.
 
-- **Q-1 (blocking)** Does KitWorkflow *dispatch* delegates, or only observe and record dispatches
-  made by an agent? *Assumed:* version one observes and records; dispatch comes after the record
-  has proved correct.
+- **Q-1 (blocking)** Dispatch is not one decision but a seam. *Proposed resolution:* KitWorkflow
+  **executes** decisions and never **makes** them. Version one carries a `dispatch` verb that takes
+  a brief path, a resolved task binding and the expected base commit, runs the delegate, records
+  the attempt and verifies the result -- and nothing in it chooses which slice runs next, or starts
+  work unprompted. The agent makes the decision; the tool performs the mechanical part and writes
+  the evidence.
 - **Q-2 (blocking)** Is the record's storage the existing on-disk layout (briefs, queue, claimed,
   done, failed), adopted as the format, or a new store with the old layout generated? *Assumed:*
   adopt the existing layout.
@@ -239,16 +258,29 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
   override. *Assumed:* yes.
 - **Q-5 (defaulted)** The dashboard's first target remains the existing notes page, with a static
   HTML page as the second view. *Assumed:* yes.
-- **Q-6 (open)** Which task kinds exist on day one -- brief-writing, implementation, review,
-  diagnosis, repair, documentation? *Assumed:* those six.
+- **Q-6 (partly answered)** Task kinds. Brief-writing and implementation are the two the owner has
+  named. The full set proposed is: brief writing, delegation, implementation, review, brief
+  verification, and repair. Anything beyond those needs a reason before it is added.
+- **Q-7 (open)** Which model writes briefs. The owner's decision is that brief-writing is the one
+  task bound to a frontier model, because a bad brief costs a whole implementation and gate cycle
+  while writing one is cheap by comparison. Whether every brief gets the strongest model, or only
+  the briefs whose *plan* is the hard part, is not yet decided.
+
+The first implementation round needs Q-1, Q-2 and Q-7 answered. Everything else can be defaulted
+and revised when the first slices are run.
 
 ## 8. Provenance
 
-Requirements derived from the owner's own words are marked in spirit by his messages of
-2026-12-07: the batch/slice vocabulary, the gate at batch completion, failure blocking progress,
-reordering not-yet-started slices, per-task model selection, and agent operability.
+Requirements that come from the owner's own words, given on 2026-12-07: the batch and slice
+vocabulary; the gate at batch completion; failure blocking progress; reordering slices that have not
+started; per-task model selection; agent operability; and the model roles -- **Anthropic models write
+the briefs and nothing else**, while the orchestrating conversation runs on a cheap model and the
+coding harness runs on whatever backend the slice names. The "briefs only" ruling is a cost decision
+and a leverage decision at once: a brief is small and cheap to write, and a bad one costs hours.
 
 The following are **derived** proposals of the assistant and carry no authority until the owner
 confirms them: the four-way failure taxonomy (FR-6), verdict binding by hash (FR-5), the atomic
 claim and lease (FR-9), the exit-code scheme (NFR-1.3), the capabilities verb (NFR-1.4), the
-`workflow.toml` split (NFR-3.1), and every open question's assumed answer.
+`workflow.toml` split (NFR-3.1), the dispatch seam as stated in Q-1, the mechanical brief check
+(FR-4.11), and every open question's assumed answer.
+
