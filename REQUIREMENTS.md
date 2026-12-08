@@ -23,8 +23,15 @@ claim, and what is therefore permitted.
 - **batch** -- an ordered set of slices carried by one plan, one gate run and one push.
 - **brief** -- the written instruction for one slice, a file outside the code repository.
 - **gate** -- the full verification tier, run by **KitCI** against an exact commit.
-- **landing** -- the act of pushing a gated commit to the integration branch, confirmed by
-  comparing the local and remote hashes.
+- **work branch** -- `dev`. Slices are committed here and a batch accumulates here. Any number of
+  slices may sit on `dev` ahead of the integration branch; that is normal, not drift.
+- **integration branch** -- `main`. It receives only gated commits, and only ever by
+  fast-forward. The two branches exist to lower the number of expensive sanitizer runs, not to
+  isolate releases or to allow parallel work.
+- **staging** -- not a branch in this model. It is a transport ref, used only when the gate runs on
+  a different clone; a landing never goes through it.
+- **landing** -- the act of pushing a gated commit to `main`, confirmed by comparing the pushed
+  hash against the remote's.
 - **round** -- one round of feedback from the owner; usually one batch.
 - **open / closed batch** -- a batch is **open** until its gate **starts**, and **closed** the
   moment it does. Slices may be added freely while open. Anything landing after the gate starts is
@@ -179,7 +186,8 @@ claim, and what is therefore permitted.
 ### FR-7 Status and the dashboard
 
 1. One command answers: what is done, what is coming up, in what order, what is in flight, what is
-   blocked and why, which branch is active, and whether the current batch is open or closed.
+   blocked and why, where `dev`'s tip is, how far `main` is behind it, which of those commits carry a
+   verdict, and whether the current batch is open or closed.
 2. The dashboard is a **projection** of the record, never a second source of truth. Nothing may be
    marked done in the dashboard that the record does not say is done.
 3. Existing external views (a notes page, a static HTML page) are derived outputs. They are
@@ -189,12 +197,18 @@ claim, and what is therefore permitted.
 
 ### FR-8 Landing and the landing record
 
-1. Landing is one gated push to the integration branch, followed by a comparison of the local and
-   remote hashes. A push command's exit status is not evidence that the push landed.
-2. If a gate passed and the push then failed, the gate is **not** re-run: the same commit is pushed
-   again without re-gating, because the gate already ran on that hash and the tree is unchanged.
-3. The landing record states: commit, branch, batch, tier, verdict, the two compared hashes, and the
-   time. A landing is announced only when the two hashes match.
+1. Landing is one push **of the gated commit**, named by hash: `git push origin <gated-hash>:main`.
+   The push never names a branch, because `dev` may have moved since the gate froze its tip, and a
+   ref-named push would carry the ungated commits with it.
+2. `main` only ever fast-forwards. If the forward is not fast, the gate is re-run against the new
+   base; a merge commit is never created to make a landing fit.
+3. The landing record states: the gated hash, `main`'s previous tip, `main`'s new tip as read back
+   from the remote, the batch, the tier, the verdict, and the time. A landing is announced only
+   when the read-back equals the pushed hash.
+4. The sanitizers belong to the landing tier. That deferral is deliberate: running them per slice is
+   the cost the branch split exists to avoid. Its known price is attribution -- a defect they catch
+   at the landing has the whole batch beneath it -- and the repair is a new commit on `dev`, the
+   failing stage re-run alone, then the full gate again.
 
 ### FR-9 Recovering from a dead run
 
@@ -262,6 +276,8 @@ These are stated separately because a violation of any one makes the rest worthl
 - **I-6** The dashboard is derived. It has no independent state.
 - **I-7** A guard stop is reported as a stop, never as a success and never as a failure of the work.
 - **I-8** Every guard has a documented escape.
+- **I-9** `main` only ever receives a gated commit, and only by fast-forward. The push names the
+  hash, never the branch.
 
 ## 7. Open questions
 
@@ -293,9 +309,11 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
   in FR-4.12. Adding a tag is a requirements change, so the set stays small.
 - **Q-9 (open)** Whether a metered brief-writing run may spend across attempts without a human
   present, or stops at the budget and waits. *Assumed:* stops and records a partial.
-- **Q-10 (blocking)** Which branch model. The runbook says a worker pushes to a **staging** branch,
-  a runner gates that commit and pushes `main`. The batch vocabulary says slices accumulate on
-  **`dev`** and a gate freezes its tip. Both cannot be version one; the state machine differs.
+- **Q-10 (answered)** Branch model. Answered 2026-12-07 (owner): slices are committed on **`dev`**,
+  the sanitizers run once at the end of the batch, and the gated commit is fast-forwarded into
+  **`main`**. The separation exists only to lower the number of TSan runs; it is not for release
+  isolation or parallel work. "Staging" is a transport ref for a remote runner, not a branch in the
+  model.
 - **Q-11 (blocking)** The shape of "coming up": one standing backlog from which a batch is drawn,
   or a queue that belongs to a batch. Reordering, and promote/demote, mean different things in each.
 - **Q-12 (blocking)** Sequencing against KitCI. FR-5.6 requires a machine-readable run record and
