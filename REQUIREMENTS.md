@@ -16,6 +16,10 @@ KitWorkflow **does not** compile code, run gate stages, write briefs, or judge w
 good. It owns *process*: what exists, what is next, what is in flight, what evidence supports each
 claim, and what is therefore permitted.
 
+The chain it sits in is **driver -> KitWorkflow -> KitCI -> Ninny**: the driver sets intent and may
+override, KitWorkflow decides what runs next, KitCI executes one slice at a time and runs the gate,
+and Ninny is the tool that touches files.
+
 ## 2. Vocabulary (normative)
 
 - **slice** -- one unit of work: one brief, one delegate run, one commit. Identified by a stable id
@@ -44,6 +48,8 @@ claim, and what is therefore permitted.
 ### In scope
 
 - The slice and batch state machine, and the record of what happened.
+- Choosing the next slice, with a driver override.
+- Asking KitCI to execute a slice, and asking it to gate a commit.
 - The ordered queue of coming-up slices, including reordering.
 - Binding each AI task to a model, and recording which model actually ran.
 - Invoking the gate (KitCI), collecting its verdict, and binding that verdict to a commit.
@@ -136,9 +142,10 @@ claim, and what is therefore permitted.
     -- and stops cleanly when it is reached, recording a partial. A flat-rate backend may run
     unbudgeted. The budget is part of the binding, so it can be seen before the run and audited
     after it.
-15. **KitWorkflow holds no inference loop.** It resolves a binding and calls a backend adapter; the
-    adapter's identity and version are recorded. Tree-reading for brief-writing is a capability of
-    the adapter, not of KitWorkflow, so the record stays independent of the thing it records.
+15. **KitWorkflow holds no coding harness.** It resolves a binding and calls KitCI, which runs the
+    slice through Ninny; the adapter's identity and version are recorded. Its own model use is
+    limited to its process duties (FR-10.6), and the tool writes the record -- a model's output is
+    recorded as a proposal, never written into the record directly.
 16. The brief-writing task has a fixed capability contract: read the repository, search it, and
     write one file to a given path. Any adapter claiming that task kind must be able to do all
     three, and the run record must show which of them it actually used.
@@ -219,6 +226,31 @@ claim, and what is therefore permitted.
 3. Liveness is decided from artefacts -- a growing log, a moving HEAD -- never from a process-name
    pattern, which matches its own command line.
 
+### FR-10 The execution chain, and who chooses
+
+1. The chain is fixed: **driver -> KitWorkflow -> KitCI -> Ninny.**
+   - The **driver** is an AI agent or the owner. It sets intent and may override.
+   - **KitWorkflow** manages slices and batches, decides what runs next, and writes the record.
+   - **KitCI** executes slices, one at a time, and runs the gate.
+   - **Ninny** is the tool that works on files: reading the tree, writing a brief, changing code.
+2. KitWorkflow does not edit files and does not run a delegate itself. It asks KitCI to execute a
+   slice, and KitCI runs Ninny for it.
+3. **KitCI executes one slice at a time.** That serialisation is the one-writer guarantee; a second
+   execution request is refused, not queued inside KitCI.
+4. **KitWorkflow chooses the next slice.** The choice is recorded with its inputs -- queue position,
+   slice state, difficulty tag, blocking conditions, the last verdicts -- so that a later reader can
+   see why this slice ran next and not another.
+5. **The driver may override the choice.** An override is a named verb, is recorded with its reason,
+   and outranks the scheduler until that slice finishes or is cancelled. The scheduler resumes after
+   it, and the record shows both the override and the resumed choice.
+6. **KitWorkflow may use a model API for its own process** -- tagging a slice, drafting the reason
+   for an order, summarising status -- under the same binding rules as any other task (FR-4): named
+   backend, named model, stated budget. Such a use may propose and explain; it may not write to the
+   record, and it may not change a landing decision.
+7. KitCI carries two kinds of pipeline, and never confuses them: **slicing**, which writes the
+   working tree and may commit, and **gating**, which reads a commit and requires the tree to be
+   quiet. A gate run refuses a stage that dirties the tree.
+
 ## 5. Non-functional requirements
 
 ### NFR-1 Agent-first interface
@@ -283,12 +315,11 @@ These are stated separately because a violation of any one makes the rest worthl
 
 Each is recorded with the answer currently assumed, so silence is a decision rather than a hole.
 
-- **Q-1 (blocking)** Dispatch is not one decision but a seam. *Proposed resolution:* KitWorkflow
-  **executes** decisions and never **makes** them. Version one carries a `dispatch` verb that takes
-  a brief path, a resolved task binding and the expected base commit, runs the delegate, records
-  the attempt and verifies the result -- and nothing in it chooses which slice runs next, or starts
-  work unprompted. The agent makes the decision; the tool performs the mechanical part and writes
-  the evidence.
+- **Q-1 (answered)** Who dispatches, and who chooses. Answered 2026-12-07 (owner), and it overturns
+  the earlier "execute but never decide" proposal: the chain is **driver -> KitWorkflow -> KitCI ->
+  Ninny**. KitWorkflow **picks what runs next**; KitCI executes one slice at a time; the driver may
+  override at any point (FR-10). Its autonomy is bounded by the record and by the override, not by
+  abstaining from the choice.
 - **Q-2 (blocking)** Is the record's storage the existing on-disk layout (briefs, queue, claimed,
   done, failed), adopted as the format, or a new store with the old layout generated? *Assumed:*
   adopt the existing layout.
@@ -351,11 +382,17 @@ may be supplied by whatever tool can do it; and, of those tools, he chose **Ninn
 brief-writing, because the record and transcript are what make the run inspectable (FR-4.17). The
 stated goal is capability and flexibility together, not one at the cost of the other.
 
+The architecture is the owner's, given on 2026-12-07 and recorded in FR-10: **driver -> KitWorkflow
+-> KitCI -> Ninny**, with KitWorkflow choosing what runs next, KitCI executing one slice at a time,
+and the driver free to override. That ruling replaces an earlier proposal of the assistant's that
+KitWorkflow should execute but never decide.
+
 The following are **derived** proposals of the assistant and carry no authority until the owner
 confirms them: the four-way failure taxonomy (FR-6), verdict binding by hash (FR-5), the atomic
 claim and lease (FR-9), the exit-code scheme (NFR-1.3), the capabilities verb (NFR-1.4), the
-`workflow.toml` split (NFR-3.1), the dispatch seam as stated in Q-1, the mechanical brief check
-(FR-4.11), the difficulty tag and its table (FR-4.12), the metered budget (FR-4.14), the no-inference
-loop rule (FR-4.15), and every open question's assumed answer.
+`workflow.toml` split (NFR-3.1), the mechanical brief check (FR-4.11), the difficulty tag and its
+table (FR-4.12), the metered budget (FR-4.14), the two pipeline kinds inside KitCI (FR-10.7), the
+rule that a model may propose but not write the record (FR-10.6), and every open question's assumed
+answer.
 
 
