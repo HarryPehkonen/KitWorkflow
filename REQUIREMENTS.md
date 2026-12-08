@@ -135,6 +135,10 @@ claim, and what is therefore permitted.
 16. The brief-writing task has a fixed capability contract: read the repository, search it, and
     write one file to a given path. Any adapter claiming that task kind must be able to do all
     three, and the run record must show which of them it actually used.
+17. **Brief-writing runs as a recorded Ninny run** (owner's ruling). The brief task's adapter is
+    Ninny, so authoring a brief leaves a run record, a transcript, and evidence of which repository
+    reads it actually performed. Another adapter may replace it only by producing an equivalent
+    record -- observability is the requirement, not Ninny itself.
 
 ### FR-5 Gate invocation and verdict binding
 
@@ -154,7 +158,9 @@ claim, and what is therefore permitted.
 
 1. A slice can fail and a batch can fail. A failure blocks progress until it is fixed; the tool
    must make "blocked, and on what" a first-class answer.
-2. Four outcomes are distinguished, because collapsing them has a measured cost:
+2. Two vocabularies are kept apart, or a green light is read as a success it never was. The **gate**
+   returns a verdict of its own -- green, red, or *nothing ran* (KitCI's exit 2). A **run** returns
+   one of four outcomes, and the two are never interchanged:
 
    - **FAIL** -- the work is wrong. Fix the work.
    - **DEFER** -- a guard correctly refused to start (a delegate is already alive, a tree is dirty).
@@ -287,9 +293,30 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
   in FR-4.12. Adding a tag is a requirements change, so the set stays small.
 - **Q-9 (open)** Whether a metered brief-writing run may spend across attempts without a human
   present, or stops at the budget and waits. *Assumed:* stops and records a partial.
+- **Q-10 (blocking)** Which branch model. The runbook says a worker pushes to a **staging** branch,
+  a runner gates that commit and pushes `main`. The batch vocabulary says slices accumulate on
+  **`dev`** and a gate freezes its tip. Both cannot be version one; the state machine differs.
+- **Q-11 (blocking)** The shape of "coming up": one standing backlog from which a batch is drawn,
+  or a queue that belongs to a batch. Reordering, and promote/demote, mean different things in each.
+- **Q-12 (blocking)** Sequencing against KitCI. FR-5.6 requires a machine-readable run record and
+  forbids parsing logs, so either the KitCI change lands first or version one ships with less
+  evidence than this document demands. Which?
+- **Q-13 (defaulted)** Slice ids are global, monotonic and immutable once created, and never reused
+  (`G54`, `G55`). *Assumed:* yes.
+- **Q-14 (defaulted)** Retry policy: two attempts, the second escalating one tier, then the slice is
+  PARKED awaiting the owner. No unbounded retry. *Assumed:* yes.
+- **Q-15 (defaulted)** Brief verification and delegate-output review are mechanical checks first;
+  an optional model review is recorded as its own task with its own binding.
+- **Q-16 (defaulted)** Batch planning -- choosing the order, writing the plan file -- is a task kind
+  of its own, bound like brief-writing. *Assumed:* yes, `planning`.
+- **Q-17 (defaulted)** One instance oversees one repository. Multi-repo oversight is out of scope.
+- **Q-18 (defaulted)** A landing needs no human word: the gate is the authority, and the owner is
+  told afterwards with the two hashes. *Assumed:* yes.
+- **Q-19 (defaulted)** A slice may be SPLIT into two, with both ids recorded and the original
+  marked superseded; merging two slices is out of scope for version one.
 
-The first implementation round needs Q-1, Q-2 and Q-9 answered. Everything else can be defaulted
-and revised when the first slices are run.
+The first implementation round needs Q-1, Q-2, Q-9, Q-10, Q-11 and Q-12 answered. The rest can be
+defaulted and revised when the first slices are run.
 
 ## 8. Provenance
 
@@ -300,10 +327,11 @@ the briefs and nothing else**, while the orchestrating conversation runs on a ch
 coding harness runs on whatever backend the slice names. The "briefs only" ruling is a cost decision
 and a leverage decision at once: a brief is small to write and expensive to get wrong.
 
-The owner also fixed two things about what "Anthropic" means here: it means the model, reached
-through an API, and **not necessarily Claude Code**; and the reading of the codebase that a good
-brief requires may be supplied by whatever tool can do it. The stated goal is capability and
-flexibility together, not one at the cost of the other.
+The owner also fixed three things about the model roles: "Anthropic" means the model, reached through
+an API, and **not necessarily Claude Code**; the reading of the codebase that a good brief requires
+may be supplied by whatever tool can do it; and, of those tools, he chose **Ninny** to run
+brief-writing, because the record and transcript are what make the run inspectable (FR-4.17). The
+stated goal is capability and flexibility together, not one at the cost of the other.
 
 The following are **derived** proposals of the assistant and carry no authority until the owner
 confirms them: the four-way failure taxonomy (FR-6), verdict binding by hash (FR-5), the atomic
