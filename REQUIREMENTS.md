@@ -277,6 +277,46 @@ and Ninny is the tool that touches files.
    the tool: a diff's goodness is the gate's or the driver's, and an opinion from a model is
    recorded as a proposal (FR-10.6), never as a decision.
 
+### FR-11 Compatibility with the process that already exists
+
+PROTEKT's process is not hypothetical: it has a populated ledger, a dev runner, and two test suites.
+KitWorkflow is compatible with it, not a replacement that renames everything. What was measured on
+2026-12-08 and what follows from it:
+
+1. **The ledger is adopted as the record, schema and all**: tab separated, one row per slice --
+   `letter subject state commit gate note updated` -- with state in `queued`, `landed`, `failed`,
+   `gate`. A landed row moves to the end; a duplicate row is dropped rather than kept; a field can
+   never contain a tab or a newline; one writer holds a lock; every write is a temporary file and a
+   rename.
+2. **Order carries meaning.** Landed rows sit in landing order, and a batch's gate row sits after the
+   slices it proves. That is what makes "in main" and "in dev, not yet gated" computable rather than
+   remembered.
+3. **A `.slice` file stays the queue unit**: `NNN-LETTER.slice`, holding `letter=`, `brief=`, `msg=`.
+   The prefix orders the queue and reordering renames it; the id lives inside the file and is never
+   inferred from the filename or from a position.
+4. **The four attributions stay distinct**, because the runner already implements them and its tests
+   pin them: the delegate's own exit line, the wrapper's exit status, a timeout, and a DEFER. A
+   wrapper that failed after a delegate finished successfully is not a delegate failure.
+5. **Every write is verified by reading it back.** A slice is pushed only when `ls-remote` returns
+   exactly the commit that was pushed; a generated dashboard is written, read back, and compared byte
+   for byte, and a mismatch is a failure rather than a warning.
+6. **The dashboard is generated and states what a tick means.** A landed slice is on `dev`; a gate
+   row means the batch reached `main`. Two levels, so a merged feature cannot be read as a proven
+   one.
+7. **No directory may be a second record.** The existing layout keeps slices in `queue/`,
+   `claimed/`, `queue-held/`, `done/` and `failed/`, and `claimed/` and `queue-held/` have no state
+   in the ledger -- which is why its status verb already prints `DISAGREE` lines. Every directory
+   either corresponds to a state or is derived from the record.
+8. **Verdict granularity is corrected against reality.** A slice is proven by its fast-tier run; a
+   batch is proven by the long gate. So a slice needs a fast-tier verdict bound to its commit, and a
+   batch needs the long-gate verdict bound to its tip. The stricter reading -- a long gate per slice
+   -- would reject every slice already on `dev` today.
+9. **A second description of the process drifts.** The runbook describes a worker, a staging branch
+   and a runner on another box, while the current runner pushes `dev` directly and gates in-house;
+   the document predates the script by nine days and nobody noticed. KitWorkflow must print its own
+   effective configuration, so a stale description can be caught by comparing rather than by
+   remembering.
+
 ## 5. Non-functional requirements
 
 ### NFR-1 Agent-first interface
@@ -327,14 +367,45 @@ KitWorkflow's operator is an AI agent. Therefore:
    hand the tool a literal. A pattern in config is a rule with two possible readings and no error
    when it silently stops matching.
 
+### NFR-4 Tests, failure cases, and sabotage
+
+The tool decides whether work may land, so a test that merely exercises the happy path proves
+nothing about it. Every rule below applies to every verb and every guard.
+
+1. **Three tests per verb, at minimum**: the success path, the refusal path, and the repeat (running
+   it twice must not corrupt the record or double-count).
+2. **Every guard gets two tests**: one that it refuses the case it was built for, and one that its
+   documented escape actually gets through. A guard whose escape has never been run is a guard that
+   will deadlock the pipeline.
+3. **Failure cases are named scenarios, not afterthoughts.** At minimum: a dirty tree; a live
+   delegate; a delegate that timed out; a wrapper that failed after the delegate finished; a push the
+   remote did not accept; an unreadable or malformed ledger; a missing brief; a landing recorded
+   twice; a dashboard that reads back differently from what was written.
+4. **Tests never touch the real record.** Each test builds a scratch plan, a fake remote, a fake
+   delegate and a stub dashboard target, and one test asserts the real record's hash is unchanged
+   after the whole suite has run.
+5. The suite counts assertions, exits non-zero on any failure, and runs as a stage of this
+   repository's own gate. It must run in seconds, so that it runs on every slice rather than being
+   saved for a landing.
+6. **Sabotage is a required step, per invariant.** For each invariant, mutate the tool in a way that
+   should break it -- drop the remote-hash comparison; accept a verdict recorded against a different
+   hash; allow a started slice to be reordered; skip the brief's byte check -- declare the expected
+   red set BEFORE mutating, run the suite, and record which tests went red.
+7. Restore from a byte copy taken **after** the change under test, compare the hash before and after,
+   and make the tool re-read the file it runs so that no cached copy hides the mutation.
+8. **A test that stays green under sabotage is not evidence.** It is either fixed or deleted, and the
+   mutation, its expected red set and its actual red set are recorded in a mutation list kept beside
+   the tests, so the next reader can see which rules have been tried in earnest.
+
 ## 6. Invariants
 
 These are stated separately because a violation of any one makes the rest worthless.
 
-- **I-1** No slice is done without a verdict bound to its commit.
+- **I-1** No slice is recorded landed without a fast-tier verdict bound to its commit.
 - **I-2** No batch lands without a green verdict bound to its tip hash.
 - **I-3** A verdict is never applied to a hash other than the one it names.
-- **I-4** A slice id never resolves ambiguously, and no operation reads a list by index.
+- **I-4** A slice id never resolves ambiguously. Order is carried by sortable queue names, never by a
+  line's position in a list read by number.
 - **I-5** A started slice cannot be reordered or silently returned to the queue.
 - **I-6** The dashboard is derived. It has no independent state.
 - **I-7** A guard stop is reported as a stop, never as a success and never as a failure of the work.
