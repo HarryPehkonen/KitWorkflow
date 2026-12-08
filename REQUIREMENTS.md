@@ -1,0 +1,254 @@
+# KitWorkflow -- requirements
+
+Status: **draft, requirements only, no implementation.**
+Origin: Harri Pehkonen's messages of 2026-12-07, plus derived requirements marked as such.
+This document is the authority. Where it is silent, the answer is "not decided", not a default
+invented by an implementer.
+
+## 1. Purpose
+
+A work process exists in which a codebase is improved through **rounds**, each round carried by a
+**batch**, each batch made of **slices**. Slices and batches are verified by a gate. That process
+is currently overseen by hand: a runbook, a directory of briefs, a queue of small files, a
+hand-maintained JSON list, and a dashboard page. KitWorkflow is that overseer as a program.
+
+KitWorkflow **does not** compile code, run gate stages, write briefs, or judge whether a diff is
+good. It owns *process*: what exists, what is next, what is in flight, what evidence supports each
+claim, and what is therefore permitted.
+
+## 2. Vocabulary (normative)
+
+- **slice** -- one unit of work: one brief, one delegate run, one commit. Identified by a stable id
+  (a letter or short tag), never by a position in a list.
+- **batch** -- an ordered set of slices carried by one plan, one gate run and one push.
+- **brief** -- the written instruction for one slice, a file outside the code repository.
+- **gate** -- the full verification tier, run by **KitCI** against an exact commit.
+- **landing** -- the act of pushing a gated commit to the integration branch, confirmed by
+  comparing the local and remote hashes.
+- **round** -- one round of feedback from the owner; usually one batch.
+- **open / closed batch** -- a batch is **open** until its gate **starts**, and **closed** the
+  moment it does. Slices may be added freely while open. Anything landing after the gate starts is
+  the *next* batch.
+- **task** -- a kind of work a model performs: brief-writing, implementation, review, diagnosis,
+  repair, documentation.
+
+## 3. Scope
+
+### In scope
+
+- The slice and batch state machine, and the record of what happened.
+- The ordered queue of coming-up slices, including reordering.
+- Binding each AI task to a model, and recording which model actually ran.
+- Invoking the gate (KitCI), collecting its verdict, and binding that verdict to a commit.
+- Deciding whether a batch may land, and recording the landing.
+- A read-only view of the whole process: done, coming up, in flight, blocked, active branch.
+
+### Out of scope
+
+- Running stages, defining tiers, or parsing gate policy -- that is KitCI.
+- Writing code, or driving a coding agent -- that is Ninny or an agent CLI.
+- Judging the quality of a diff.
+- Hosted CI, a web application, user accounts, multi-user access.
+- Replacing git. The commit is the unit of code truth; KitWorkflow records, it does not rewrite.
+
+## 4. Functional requirements
+
+### FR-1 Slice and brief registry
+
+1. KitWorkflow maintains the set of slices, each with: stable id, one-line subject, the brief file,
+   its state, its commit, its gate verdict, and the model that was assigned and the model that ran.
+2. Briefs for coming-up work and briefs for completed work are held in separate directories
+   outside the code repository, following the existing convention.
+3. A slice is never identified by its position in a list, and no operation may depend on reading a
+   list by index. Reordering or inserting must be unable to shift another slice's identity.
+
+### FR-2 Batch membership and lifecycle
+
+1. A batch is an ordered set of slices with a stated plan and a stated reason for the order.
+2. A batch is **open** until its gate starts and **closed** the moment it does. The tool must
+   report membership and the batch tip commit, and must be able to answer "is the current batch
+   open or closed" without ambiguity.
+3. A slice that arrives mid-batch joins the **next** batch. Folding it into the current batch is an
+   explicit act (a named command), never a silent edit, and the record must say it happened.
+4. When a round becomes several landings, the landing boundaries are recorded and reported, so a
+   reader can tell which push carries which slices.
+
+### FR-3 Reordering coming-up slices
+
+1. Slices whose state is *queued / not yet started* may be **reordered**.
+2. Reordering is by stable slice id, to a stated position or relative to another slice
+   (`move <id> --before <id>`, `move <id> --to <n>`, `move <id> --after <id>`).
+3. **A started slice cannot be reordered.** The tool refuses, naming the slice's current state and
+   the way to proceed instead.
+4. The queue write is **atomic** (single write, temp file plus rename) so that a reader or a runner
+   never observes a partial order.
+5. Every reorder is recorded as an event with the new order and the reason supplied by the
+   operator, so a later session can explain an order it did not choose.
+6. Reordering must never cause a slice to be **skipped** or **run twice**. A slice already claimed,
+   running, or landed cannot be returned to the coming-up list by a reorder.
+
+### FR-4 Model assignment per task
+
+1. A model is bound to a **task kind**, not to the tool as a whole. Brief-writing may name a
+   different model from implementation, review, or diagnosis.
+2. A single slice may override the task default, and the record keeps both the resolved model and
+   the reason for the override.
+3. Model names are configuration data, not constants in the code. The configured set is validated
+   when loaded, and an unknown model is refused before any work is dispatched.
+4. The record always states which model **actually ran**, distinguishing it from the model that was
+   requested. A request is not evidence of a run.
+5. Escalation is a recorded decision: a retried slice may be assigned a stronger model, and the
+   record must show the attempt number and what evidence justified the escalation.
+6. Cost shape is part of the record: a task bound to a flat-fee model and a task bound to a
+   token-billed model are not interchangeable, and the record must make the distinction visible.
+
+### FR-5 Gate invocation and verdict binding
+
+1. KitWorkflow invokes KitCI with an explicit tier and an explicit commit, and stores the verdict.
+2. **Every verdict is bound to an exact commit hash, a tier, and a timestamp.** A verdict for
+   another commit is never evidence for this one. Fading artefacts -- a log file at a reused path,
+   a summary line without a hash -- must not be usable as a verdict.
+3. A slice may not be marked done without a verdict record for its commit.
+4. A batch may not land without a green verdict record for the batch's **tip** hash.
+5. KitWorkflow never rebases and never amends a commit after its gate ran. A gate is a statement
+   about one hash.
+6. KitWorkflow requires the corresponding KitCI capability: a machine-readable run record carrying
+   the commit, the tier, per-stage results, durations and machine load. Reading verdicts out of
+   human-readable logs is prohibited by design.
+
+### FR-6 Failure handling and the blocked state
+
+1. A slice can fail and a batch can fail. A failure blocks progress until it is fixed; the tool
+   must make "blocked, and on what" a first-class answer.
+2. Four outcomes are distinguished, because collapsing them has a measured cost:
+
+   - **FAIL** -- the work is wrong. Fix the work.
+   - **DEFER** -- a guard correctly refused to start (a delegate is already alive, a tree is dirty).
+     This is not a failure and must not stop a healthy batch.
+   - **TIMEOUT** -- a partial run; the harness may nevertheless have committed. The tree must be
+     examined before the run is called lost.
+   - **GATE FAIL** -- a landing was refused; the fix is a new commit on the unpushed chain, then a
+     full re-run of the gate.
+
+3. Every guard has its escape hatch recorded beside it, in the tool's own documentation: the one
+   legitimate case that looks identical to the failure mode, and the exact command that gets
+   through. A guard that cannot recognise the legitimate case deadlocks the pipeline it protects.
+4. A repair is verified **where it was found** (the failing stage alone) before the whole gate is
+   re-run. "Loop until the gate passes" means fix and re-run, never re-run an unchanged tree.
+
+### FR-7 Status and the dashboard
+
+1. One command answers: what is done, what is coming up, in what order, what is in flight, what is
+   blocked and why, which branch is active, and whether the current batch is open or closed.
+2. The dashboard is a **projection** of the record, never a second source of truth. Nothing may be
+   marked done in the dashboard that the record does not say is done.
+3. Existing external views (a notes page, a static HTML page) are derived outputs. They are
+   regenerated, not edited.
+4. Status output is available in a machine-readable form with stable field names, and in a form a
+   human reads.
+
+### FR-8 Landing and the landing record
+
+1. Landing is one gated push to the integration branch, followed by a comparison of the local and
+   remote hashes. A push command's exit status is not evidence that the push landed.
+2. If a gate passed and the push then failed, the gate is **not** re-run: the same commit is pushed
+   again without re-gating, because the gate already ran on that hash and the tree is unchanged.
+3. The landing record states: commit, branch, batch, tier, verdict, the two compared hashes, and the
+   time. A landing is announced only when the two hashes match.
+
+### FR-9 Recovering from a dead run
+
+1. A claim held by a dead runner expires by lease and returns to the queue, and a human or agent can
+   release a claim by hand.
+2. Unpushed commits left by a dead runner are treated as work to **finish** (gate, then push), not
+   as work to wait for.
+3. Liveness is decided from artefacts -- a growing log, a moving HEAD -- never from a process-name
+   pattern, which matches its own command line.
+
+## 5. Non-functional requirements
+
+### NFR-1 Agent-first interface
+
+KitWorkflow's operator is an AI agent. Therefore:
+
+1. **Non-interactive only.** No prompts, no TTY reads, no pagers, no editors. Every input is a
+   command-line argument or a configuration file.
+2. **Machine-readable output** for every read verb: one JSON document, newline-terminated, stable
+   field names, no decoration mixed into stdout.
+3. **Distinct exit codes** with fixed meanings: `0` success, `1` operation refused or failed, `2`
+   usage or configuration invalid, `3` nothing was done because a guard stopped it. A guard stop is
+   never reported as a success.
+4. **Self-describing.** A capabilities verb lists every verb, its arguments, its exit codes, the
+   states it accepts and the states it produces -- so an agent can discover the interface without
+   reading the source. `--help` is generated from that same description and cannot drift from it.
+5. **Errors name the guard and the way through**: which rule refused, what state the object is in,
+   and the documented command that resolves it.
+6. **Idempotent verbs** where the operation permits it, so a retried command is safe.
+7. **Read-back over trust.** Any claim the tool makes must be checkable by a separate read verb
+   against the record or against git.
+8. **Discoverable at the repository root**: an `AGENTS.md` pointing to this document and to the
+   agent-oriented usage guide, so an arriving agent finds the contract in one hop.
+9. **Learnable**: a short, example-led `docs/FOR-AGENTS.md` -- install, arm, run one slice, read a
+   verdict -- written as a procedure an agent can follow without prior knowledge of the tool.
+
+### NFR-2 Implementation shape
+
+1. Python, standard library only, no install step: a bare clone runs it, as Ninny does.
+2. The tool's own tests live inside the repository and run under that repository's gate.
+3. State is files on disk. An atomic claim is a `rename(2)`; a stalled claim is a file that a human
+   can see and move back. A database is not used until there is a measured reason (several
+   machines, several workers, or a history worth querying).
+4. One writer at a time is enforced by the claim, not by convention.
+5. History and records must not be stored inside a working tree that any gate cleans.
+
+### NFR-3 Portability and generality
+
+1. KitWorkflow is repository-agnostic. A project supplies its own `workflow.toml`, beside its
+   `gate.toml`, naming its directories, its task-to-model map and its batch rules.
+2. PROTEKT is the first consumer, not a special case. No PROTEKT path, name or branch may be
+   hard-coded in the tool.
+3. Nothing in the tool may assume a particular coding agent, a particular harness, or a particular
+   vendor's model names.
+
+## 6. Invariants
+
+These are stated separately because a violation of any one makes the rest worthless.
+
+- **I-1** No slice is done without a verdict bound to its commit.
+- **I-2** No batch lands without a green verdict bound to its tip hash.
+- **I-3** A verdict is never applied to a hash other than the one it names.
+- **I-4** A slice id never resolves ambiguously, and no operation reads a list by index.
+- **I-5** A started slice cannot be reordered or silently returned to the queue.
+- **I-6** The dashboard is derived. It has no independent state.
+- **I-7** A guard stop is reported as a stop, never as a success and never as a failure of the work.
+- **I-8** Every guard has a documented escape.
+
+## 7. Open questions
+
+Each is recorded with the answer currently assumed, so silence is a decision rather than a hole.
+
+- **Q-1 (blocking)** Does KitWorkflow *dispatch* delegates, or only observe and record dispatches
+  made by an agent? *Assumed:* version one observes and records; dispatch comes after the record
+  has proved correct.
+- **Q-2 (blocking)** Is the record's storage the existing on-disk layout (briefs, queue, claimed,
+  done, failed), adopted as the format, or a new store with the old layout generated? *Assumed:*
+  adopt the existing layout.
+- **Q-3 (defaulted)** Reordering is within the coming-up list. Moving a slice between batches is a
+  separate promote/demote verb. *Assumed:* yes.
+- **Q-4 (defaulted)** Model assignment granularity is task kind plus an optional per-slice
+  override. *Assumed:* yes.
+- **Q-5 (defaulted)** The dashboard's first target remains the existing notes page, with a static
+  HTML page as the second view. *Assumed:* yes.
+- **Q-6 (open)** Which task kinds exist on day one -- brief-writing, implementation, review,
+  diagnosis, repair, documentation? *Assumed:* those six.
+
+## 8. Provenance
+
+Requirements derived from the owner's own words are marked in spirit by his messages of
+2026-12-07: the batch/slice vocabulary, the gate at batch completion, failure blocking progress,
+reordering not-yet-started slices, per-task model selection, and agent operability.
+
+The following are **derived** proposals of the assistant and carry no authority until the owner
+confirms them: the four-way failure taxonomy (FR-6), verdict binding by hash (FR-5), the atomic
+claim and lease (FR-9), the exit-code scheme (NFR-1.3), the capabilities verb (NFR-1.4), the
+`workflow.toml` split (NFR-3.1), and every open question's assumed answer.
