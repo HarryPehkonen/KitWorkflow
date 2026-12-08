@@ -117,6 +117,24 @@ claim, and what is therefore permitted.
 11. A brief is checked mechanically before dispatch: a must-list of required strings, ASCII-only
     bytes, the sentinel as the final line, and a size comparison against a known-good neighbour. The
     check is a refusal, not a warning.
+12. **The tier is set by a declaration and a table, never by taste.** Every slice carries a
+    difficulty tag from a closed vocabulary, given when the slice is created -- `design` (a choice
+    among options that constrain each other), `diagnose` (the cause is not yet known), `mechanical`
+    (tests, docs, wiring, look changes) -- and `workflow.toml` maps tag to binding. A model is never
+    asked whether its own task is hard: it has no cost model and will answer yes.
+13. The tag may be corrected while the brief is being written, when the tree shows the slice is
+    harder than declared. A correction is recorded as an amendment with its evidence, not applied
+    silently.
+14. **A metered backend carries a stated budget** -- input budget, tool-call budget, attempt budget
+    -- and stops cleanly when it is reached, recording a partial. A flat-rate backend may run
+    unbudgeted. The budget is part of the binding, so it can be seen before the run and audited
+    after it.
+15. **KitWorkflow holds no inference loop.** It resolves a binding and calls a backend adapter; the
+    adapter's identity and version are recorded. Tree-reading for brief-writing is a capability of
+    the adapter, not of KitWorkflow, so the record stays independent of the thing it records.
+16. The brief-writing task has a fixed capability contract: read the repository, search it, and
+    write one file to a given path. Any adapter claiming that task kind must be able to do all
+    three, and the run record must show which of them it actually used.
 
 ### FR-5 Gate invocation and verdict binding
 
@@ -261,12 +279,16 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
 - **Q-6 (partly answered)** Task kinds. Brief-writing and implementation are the two the owner has
   named. The full set proposed is: brief writing, delegation, implementation, review, brief
   verification, and repair. Anything beyond those needs a reason before it is added.
-- **Q-7 (open)** Which model writes briefs. The owner's decision is that brief-writing is the one
-  task bound to a frontier model, because a bad brief costs a whole implementation and gate cycle
-  while writing one is cheap by comparison. Whether every brief gets the strongest model, or only
-  the briefs whose *plan* is the hard part, is not yet decided.
+- **Q-7 (answered in part)** Which model writes briefs. Answered 2026-12-07 (owner): the strong
+  binding is used where the *plan* is the hard part, not on every brief. **Who decides is still
+  derived, not ruled**: the proposal is the slice's declared difficulty tag against a table
+  (FR-4.12), which is listed with the other derived items below.
+- **Q-8 (defaulted)** The difficulty vocabulary. *Assumed:* `design`, `diagnose`, `mechanical`, as
+  in FR-4.12. Adding a tag is a requirements change, so the set stays small.
+- **Q-9 (open)** Whether a metered brief-writing run may spend across attempts without a human
+  present, or stops at the budget and waits. *Assumed:* stops and records a partial.
 
-The first implementation round needs Q-1, Q-2 and Q-7 answered. Everything else can be defaulted
+The first implementation round needs Q-1, Q-2 and Q-9 answered. Everything else can be defaulted
 and revised when the first slices are run.
 
 ## 8. Provenance
@@ -276,11 +298,18 @@ vocabulary; the gate at batch completion; failure blocking progress; reordering 
 started; per-task model selection; agent operability; and the model roles -- **Anthropic models write
 the briefs and nothing else**, while the orchestrating conversation runs on a cheap model and the
 coding harness runs on whatever backend the slice names. The "briefs only" ruling is a cost decision
-and a leverage decision at once: a brief is small and cheap to write, and a bad one costs hours.
+and a leverage decision at once: a brief is small to write and expensive to get wrong.
+
+The owner also fixed two things about what "Anthropic" means here: it means the model, reached
+through an API, and **not necessarily Claude Code**; and the reading of the codebase that a good
+brief requires may be supplied by whatever tool can do it. The stated goal is capability and
+flexibility together, not one at the cost of the other.
 
 The following are **derived** proposals of the assistant and carry no authority until the owner
 confirms them: the four-way failure taxonomy (FR-6), verdict binding by hash (FR-5), the atomic
 claim and lease (FR-9), the exit-code scheme (NFR-1.3), the capabilities verb (NFR-1.4), the
 `workflow.toml` split (NFR-3.1), the dispatch seam as stated in Q-1, the mechanical brief check
-(FR-4.11), and every open question's assumed answer.
+(FR-4.11), the difficulty tag and its table (FR-4.12), the metered budget (FR-4.14), the no-inference
+loop rule (FR-4.15), and every open question's assumed answer.
+
 
