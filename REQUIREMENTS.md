@@ -508,7 +508,15 @@ Each is recorded with the answer currently assumed, so silence is a decision rat
 **No blocking questions remain.** Q-3 to Q-8 and Q-13 to Q-20 are defaulted, and will be revised when
 the first slices are run rather than held up beforehand.
 
-## 8. Provenance
+## 8. What exists today
+
+`kwf.py` implements the record core: FR-1 and FR-3, the recording half of FR-6, the exit-code scheme
+of NFR-1.3, and the test rules of NFR-4. It calls no gate (FR-5), knows no batches (FR-2), reads no
+run records and has no dashboard projection (FR-7). Everything else in this document is still a
+contract rather than code, and the tests and `docs/MUTATIONS.md` are the evidence for the part that
+is code.
+
+## 9. Provenance
 
 Requirements that come from the owner's own words, given on 2026-12-07: the batch and slice
 vocabulary; the gate at batch completion; failure blocking progress; reordering slices that have not

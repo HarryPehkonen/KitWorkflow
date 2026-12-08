@@ -23,8 +23,40 @@ for one *batch*.
 
 ## Status
 
-**Requirements stage. No code yet.** The contract is in [REQUIREMENTS.md](REQUIREMENTS.md), which
-is the authority for what this will be. Anything not written there is not decided.
+**Slice one is written: the record core** -- `kwf.py`, standard library only, no install step. It
+implements the ledger and the queue that PROTEKT already uses, with the same tab-separated schema
+and the same `.slice` files, so it can sit beside a record that exists:
+
+```
+kwf.py status [--json]                  the ledger, the directories, and any disagreement
+       next [--json]                    which slice is next, or nothing
+       show ID [--json]                 one slice: state, note, brief, files
+       add ID --brief FILE [--msg FILE] [--subject TEXT]
+                                        queue a slice; refuses a missing brief or a reused id
+       move ID --before ID | --after ID | --to N
+                                        reorder QUEUED slices only; a started slice is refused
+       land ID --commit HASH            record a landing; the .slice moves to done/
+       fail ID --reason TEXT [--log P]  record a failure; the .slice moves to failed/
+```
+
+Exit codes are fixed: `0` ok, `1` refused or failed, `2` usage or configuration, `3` a guard
+stopped it. Every write is read back before it is believed.
+
+`REQUIREMENTS.md` remains the authority for what this will be. `docs/MUTATIONS.md` records the
+deliberate breaks the suite has been made to notice.
+
+## Try it
+
+```
+S=$(mktemp -d); mkdir -p "$S/briefs"; printf 'do the thing\n' > "$S/briefs/A.txt"
+./kwf.py --plan "$S" add A --brief briefs/A.txt --subject "the thing"
+./kwf.py --plan "$S" next
+./kwf.py --plan "$S" land A --commit deadbeef
+./kwf.py --plan "$S" status
+```
+
+Nothing outside `$S` is touched. `status` reports any place where the ledger and the directories
+disagree, and changes nothing.
 
 ## Why it is separate from KitCI
 

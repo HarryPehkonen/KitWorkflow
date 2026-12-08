@@ -1,0 +1,38 @@
+# Mutations -- what the suite has been made to notice
+
+A passing suite is not evidence that a test can fail. Each row below is a deliberate break of one
+rule, the tests expected to go red before the break was made, and the tests that actually did.
+
+Method, for every row: a byte copy of `kwf.py` was taken **after** the change under test (the good
+version), the mutation was applied to the working file, the suite was run, the file was restored from
+that copy, and the two digests were compared. Restoring from a copy taken *before* the change would
+silently undo the fix, which is why the copy is taken after.
+
+| # | Mutation | Expected red | Actual red |
+|---|----------|--------------|------------|
+| M1 | `move` accepts a slice whose state is `landed` (the state guard replaced by `if False`) | `test_move_refuses_a_started_slice_by_its_state` | same, 1 failure, exit 1 |
+| M2 | `add` accepts an id already in the record (duplicate check replaced by `if False`) | `test_add_refuses_an_id_already_in_the_record` | same, 1 failure, exit 1 |
+| M3 | `status` stops reporting a queued row with no `.slice` file | `test_status_reports_a_queued_row_with_no_file` | same, 1 failure, exit 1 |
+
+Three mutations, three catches, no collateral red. Digest before and after the restore:
+`2830b35638b1649def5e63318e1aa95e` both times; the suite then ran 43 tests, all passing.
+
+## Negative controls for the gate itself
+
+A gate that has never failed proves nothing about the gate. Run in a copy of the tree, never in the
+repository:
+
+| Control | Result |
+|---------|--------|
+| one test appended that asserts `1 == 2` | `GATE FAILED -- 2 passed, 1 failed (tests), 0 skipped`, exit 1 |
+| the test file removed so discovery finds nothing | `scripts/run-tests.sh` exits **2** and says `NOTHING RAN` |
+
+The second is the one worth keeping: `python3 -m unittest` on an empty tree prints `Ran 0 tests` and
+exits 0, which is the same green as a passing suite. The script refuses that green.
+
+## What is not covered yet
+
+- The lock and the atomic write have no concurrency test: two writers at once are reasoned about,
+  not demonstrated.
+- No test kills the process mid-write to prove the ledger is never left half-written.
+- The `next` verb assumes one workspace. Nothing yet exercises two clones sharing one record.

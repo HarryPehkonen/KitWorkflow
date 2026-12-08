@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+"""Tests for kwf.py -- the ledger core.
+
+Every test builds its own scratch plan. No test reads or writes a real record, and one test proves
+that by hashing a file that lives outside the scratch tree before and after a full run.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KWF = os.path.join(ROOT, "kwf.py")
+
+HEADER = "letter\tsubject\tstate\tcommit\tgate\tnote\tupdated"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.plan = tempfile.mkdtemp(prefix="kwf-plan-")
+        self.outside = tempfile.mkdtemp(prefix="kwf-outside-")
+        os.makedirs(os.path.join(self.plan, "briefs"))
+        self.sentinel = os.path.join(self.outside, "untouched.txt")
+        with open(self.sentinel, "w", encoding="utf-8") as f:
+            f.write("not mine to change\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.plan, ignore_errors=True)
+        shutil.rmtree(self.outside, ignore_errors=True)
+
+    # -- helpers ------------------------------------------------------
+    def kwf(self, *args, plan=None):
+        proc = subprocess.run([sys.executable, KWF, "--plan", plan or self.plan] + list(args),
+                              capture_output=True, text=True)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def brief(self, name, text="do the thing\n"):
+        rel = os.path.join("briefs", name)
+        with open(os.path.join(self.plan, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+        return rel
+
+    def msg(self, name, text="feat(x): the thing\n"):
+        rel = os.path.join("briefs", name)
+        with open(os.path.join(self.plan, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+        return rel
+
+    def add(self, letter, subject="the thing"):
+        return self.kwf("add", letter, "--brief", self.brief("%s.txt" % letter),
+                        "--subject", subject)
+
+    def ledger(self, plan=None):
+        path = os.path.join(plan or self.plan, "ledger.tsv")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        return [dict(zip(lines[0].split("\t"), line.split("\t"))) for line in lines[1:] if line]
+
+    def row(self, letter, plan=None):
+        for item in self.ledger(plan):
+            if item["letter"] == letter:
+                return item
+        return None
+
+    def queue_names(self, plan=None):
+        directory = os.path.join(plan or self.plan, "queue")
+        if not os.path.isdir(directory):
+            return []
+        return sorted(n for n in os.listdir(directory) if n.endswith(".slice"))
+
+    def digest(self, path):
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+
+class StatusAndNext(Base):
+    def test_status_on_an_empty_plan_is_green_and_says_zero(self):
+        code, out, _ = self.kwf("status")
+        self.assertEqual(code, 0)
+        self.assertIn("queued   0", out)
+        self.assertIn("done/: 0 slice file(s)", out)
+
+    def test_next_with_nothing_queued_answers_nothing_not_an_error(self):
+        code, out, _ = self.kwf("next")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing queued", out)
+
+    def test_next_names_the_first_slice_and_its_brief(self):
+        self.add("A")
+        code, out, _ = self.kwf("next")
+        self.assertEqual(code, 0)
+        self.assertIn("A", out)
+        self.assertIn("briefs/A.txt", out)
+
+
+class Add(Base):
+    def test_add_writes_a_row_and_a_slice_file(self):
+        code, out, _ = self.add("A")
+        self.assertEqual(code, 0)
+        self.assertIn("queued A", out)
+        row = self.row("A")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["state"], "queued")
+        self.assertEqual(row["subject"], "the thing")
+        self.assertEqual(self.queue_names(), ["010-A.slice"])
+
+    def test_add_subject_defaults_to_the_commit_message_first_line(self):
+        self.msg("B-msg.txt", "fix(sim): the reversing tank\n")
+        code, _, _ = self.kwf("add", "B", "--brief", self.brief("B.txt"),
+                              "--msg", "briefs/B-msg.txt")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.row("B")["subject"], "fix(sim): the reversing tank")
+
+    def test_add_refuses_a_missing_brief_and_writes_nothing(self):
+        code, _, err = self.kwf("add", "A", "--brief", "briefs/nope.txt", "--subject", "x")
+        self.assertEqual(code, 1)
+        self.assertIn("no brief", err)
+        self.assertEqual(self.ledger(), [])
+        self.assertEqual(self.queue_names(), [])
+
+    def test_add_refuses_an_id_already_in_the_record(self):
+        self.add("A")
+        code, _, err = self.kwf("add", "A", "--brief", self.brief("A2.txt"), "--subject", "again")
+        self.assertEqual(code, 1)
+        self.assertIn("already in the record", err)
+        self.assertEqual(len(self.ledger()), 1)
+
+    def test_add_stops_without_a_subject_rather_than_recording_an_empty_one(self):
+        code, _, err = self.kwf("add", "C", "--brief", self.brief("C.txt"))
+        self.assertEqual(code, 3)
+        self.assertIn("commit message", err)
+        self.assertEqual(self.ledger(), [])
+        self.assertEqual(self.queue_names(), [])
+
+    def test_add_refuses_an_id_with_a_space(self):
+        code, _, err = self.kwf("add", "a b", "--brief", self.brief("x.txt"), "--subject", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("may contain only", err)
+
+
+class Move(Base):
+    def setUp(self):
+        super().setUp()
+        for letter in ("A", "B", "C"):
+            self.add(letter)
+
+    def test_move_before_reorders_the_queue_and_the_filenames(self):
+        code, out, _ = self.kwf("move", "C", "--before", "A")
+        self.assertEqual(code, 0)
+        self.assertIn("C A B", out)
+        self.assertEqual(self.queue_names(), ["010-C.slice", "020-A.slice", "030-B.slice"])
+
+    def test_move_after_and_to_agree_when_they_describe_the_same_place(self):
+        self.kwf("move", "A", "--after", "C")
+        after = self.queue_names()
+        self.kwf("move", "A", "--to", "3")
+        self.assertEqual(self.queue_names(), after)
+
+    def test_move_to_the_end_and_back(self):
+        self.kwf("move", "A", "--to", "3")
+        self.assertEqual(self.queue_names(), ["010-B.slice", "020-C.slice", "030-A.slice"])
+        self.kwf("move", "A", "--to", "1")
+        self.assertEqual(self.queue_names(), ["010-A.slice", "020-B.slice", "030-C.slice"])
+
+    def test_move_refuses_a_started_slice_by_its_state(self):
+        self.kwf("land", "A", "--commit", "deadbeef01")
+        code, _, err = self.kwf("move", "A", "--before", "B")
+        self.assertEqual(code, 1)
+        self.assertIn("is 'landed' and cannot be reordered", err)
+        self.assertEqual(self.row("A")["state"], "landed")
+
+    def test_move_refuses_an_unknown_slice(self):
+        code, _, err = self.kwf("move", "ZZ", "--to", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("no ledger row", err)
+
+    def test_move_refuses_a_position_outside_the_queue(self):
+        code, _, err = self.kwf("move", "A", "--to", "9")
+        self.assertEqual(code, 1)
+        self.assertIn("outside 1..3", err)
+
+    def test_move_refuses_an_unknown_neighbour(self):
+        code, _, err = self.kwf("move", "A", "--before", "ZZ")
+        self.assertEqual(code, 1)
+        self.assertIn("not a queued slice", err)
+
+    def test_move_needs_a_destination(self):
+        code, _, err = self.kwf("move", "A")
+        self.assertEqual(code, 2)
+        self.assertIn("usage: move", err)
+
+    def test_a_reorder_leaves_every_row_queued_and_every_file_present(self):
+        self.kwf("move", "B", "--to", "1")
+        self.assertEqual(sorted(self.queue_names()), ["010-B.slice", "020-A.slice", "030-C.slice"])
+        states = sorted(row["state"] for row in self.ledger())
+        self.assertEqual(states, ["queued", "queued", "queued"])
+
+
+class LandAndFail(Base):
+    def test_land_records_the_commit_and_moves_the_slice_file(self):
+        self.add("A")
+        code, out, _ = self.kwf("land", "A", "--commit", "deadbeefcafe")
+        self.assertEqual(code, 0)
+        self.assertIn("landed A deadbee", out)
+        self.assertEqual(self.row("A")["state"], "landed")
+        self.assertEqual(self.row("A")["commit"], "deadbeefcafe")
+        self.assertEqual(self.queue_names(), [])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.plan, "done"))),
+                         ["010-A.slice"])
+
+    def test_landing_twice_replaces_the_row_and_does_not_append_one(self):
+        self.add("A")
+        self.kwf("land", "A", "--commit", "1111111")
+        self.kwf("land", "A", "--commit", "2222222")
+        rows = self.ledger()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["commit"], "2222222")
+
+    def test_land_moves_a_landed_row_to_the_end_of_the_ledger(self):
+        for letter in ("A", "B", "C"):
+            self.add(letter)
+        self.kwf("land", "A", "--commit", "aaaaaaa")
+        order = [row["letter"] for row in self.ledger()]
+        self.assertEqual(order, ["B", "C", "A"])
+
+    def test_land_refuses_something_that_is_not_a_hash(self):
+        self.add("A")
+        code, _, err = self.kwf("land", "A", "--commit", "not-a-hash")
+        self.assertEqual(code, 2)
+        self.assertIn("not a commit hash", err)
+        self.assertEqual(self.row("A")["state"], "queued")
+
+    def test_fail_keeps_the_reason_the_log_and_the_file(self):
+        self.add("A")
+        code, _, _ = self.kwf("fail", "A", "--reason", "the wrapper died", "--log", "/tmp/w-A.log")
+        self.assertEqual(code, 0)
+        row = self.row("A")
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("the wrapper died", row["note"])
+        self.assertIn("/tmp/w-A.log", row["note"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.plan, "failed"))),
+                         ["010-A.slice"])
+
+    def test_fail_needs_a_reason(self):
+        self.add("A")
+        code, _, err = self.kwf("fail", "A")
+        self.assertEqual(code, 2)
+        self.assertIn("usage: fail", err)
+
+    def test_a_tab_in_a_reason_cannot_split_a_row(self):
+        self.add("A")
+        self.kwf("fail", "A", "--reason", "two\tfields")
+        row = self.row("A")
+        self.assertEqual(row["state"], "failed")
+        self.assertNotIn("\t", row["note"])
+
+
+class Disagreements(Base):
+    def test_status_reports_a_row_that_says_failed_while_the_file_is_queued(self):
+        self.add("A")
+        self.kwf("fail", "A", "--reason", "it broke")
+        shutil.copy(os.path.join(self.plan, "failed", "010-A.slice"),
+                    os.path.join(self.plan, "queue", "010-A.slice"))
+        code, out, _ = self.kwf("status")
+        self.assertEqual(code, 0)
+        self.assertIn("DISAGREE", out)
+        self.assertIn("'failed'", out)
+
+    def test_status_reports_a_queued_row_with_no_file(self):
+        self.add("A")
+        os.remove(os.path.join(self.plan, "queue", "010-A.slice"))
+        code, out, _ = self.kwf("status")
+        self.assertEqual(code, 0)
+        self.assertIn("queued in the ledger but has no .slice file", out)
+
+    def test_status_reports_a_file_the_ledger_has_never_heard_of(self):
+        self.add("A")
+        with open(os.path.join(self.plan, "queue", "040-Z.slice"), "w", encoding="utf-8") as f:
+            f.write("letter=Z\nbrief=briefs/Z.txt\nmsg=briefs/Z-msg.txt\n")
+        code, out, _ = self.kwf("status")
+        self.assertEqual(code, 0)
+        self.assertIn("has no row", out)
+
+
+class BrokenInput(Base):
+    def test_a_wrong_header_is_refused_and_the_file_is_not_rewritten(self):
+        path = os.path.join(self.plan, "ledger.tsv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("letter\tsubject\tstate\nA\tthe thing\tqueued\n")
+        before = self.digest(path)
+        code, _, err = self.kwf("status")
+        self.assertEqual(code, 2)
+        self.assertIn("header", err)
+        code, _, _ = self.kwf("land", "A", "--commit", "deadbeef")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.digest(path), before)
+
+    def test_a_row_with_the_wrong_number_of_fields_is_refused(self):
+        path = os.path.join(self.plan, "ledger.tsv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(HEADER + "\nA\tonly two\n")
+        code, _, err = self.kwf("status")
+        self.assertEqual(code, 2)
+        self.assertIn("fields", err)
+
+    def test_an_unknown_state_is_refused(self):
+        path = os.path.join(self.plan, "ledger.tsv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(HEADER + "\nA\tthe thing\tmaybe\t\t\t\tnow\n")
+        code, _, err = self.kwf("status")
+        self.assertEqual(code, 2)
+        self.assertIn("state", err)
+
+    def test_a_slice_file_without_a_letter_is_not_run(self):
+        self.add("A")
+        with open(os.path.join(self.plan, "queue", "000-note.slice"), "w", encoding="utf-8") as f:
+            f.write("brief=briefs/A.txt\n")
+        code, _, err = self.kwf("next")
+        self.assertEqual(code, 1)
+        self.assertIn("no letter", err)
+
+    def test_an_unknown_verb_is_a_usage_fault(self):
+        code, _, err = self.kwf("frobnicate")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown verb", err)
+
+    def test_no_verb_is_a_usage_fault(self):
+        code, _, _ = self.kwf()
+        self.assertEqual(code, 2)
+
+
+class Paths(Base):
+    def test_every_path_can_be_overridden_and_a_ledger_can_live_elsewhere(self):
+        with open(os.path.join(self.plan, "workflow.toml"), "w", encoding="utf-8") as f:
+            f.write('[paths]\nledger = "state/record.tsv"\nqueue = "work/q"\n')
+        code, _, err = self.add("A")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.exists(os.path.join(self.plan, "state", "record.tsv")))
+        self.assertTrue(os.path.isdir(os.path.join(self.plan, "work", "q")))
+        with open(os.path.join(self.plan, "state", "record.tsv"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        self.assertEqual(lines[0], HEADER)
+        row = dict(zip(lines[0].split("\t"), lines[1].split("\t")))
+        self.assertEqual((row["letter"], row["state"]), ("A", "queued"))
+
+    def test_a_path_outside_the_plan_is_allowed(self):
+        with open(os.path.join(self.plan, "workflow.toml"), "w", encoding="utf-8") as f:
+            f.write('[paths]\nledger = "%s"\n' % os.path.join(self.outside, "ledger.tsv"))
+        code, _, err = self.add("A")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.exists(os.path.join(self.outside, "ledger.tsv")))
+
+    def test_an_unknown_path_key_is_refused(self):
+        with open(os.path.join(self.plan, "workflow.toml"), "w", encoding="utf-8") as f:
+            f.write('[paths]\nbriefses = "briefs"\n')
+        code, _, err = self.kwf("status")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown path", err)
+
+    def test_a_regex_in_a_path_is_taken_literally(self):
+        with open(os.path.join(self.plan, "workflow.toml"), "w", encoding="utf-8") as f:
+            f.write('[paths]\nledger = "ledger[0-9].tsv"\n')
+        self.add("A")
+        self.assertTrue(os.path.exists(os.path.join(self.plan, "ledger[0-9].tsv")))
+
+
+class MachineOutput(Base):
+    def test_status_json_parses_and_carries_the_counts(self):
+        self.add("A")
+        code, out, _ = self.kwf("status", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["counts"]["queued"], 1)
+        self.assertEqual(data["directories"]["queue"], 1)
+
+    def test_next_json_is_null_when_nothing_is_queued(self):
+        code, out, _ = self.kwf("next", "--json")
+        self.assertEqual(code, 0)
+        self.assertIsNone(json.loads(out)["letter"])
+
+    def test_show_json_reports_the_row_the_files_and_the_brief(self):
+        self.add("A")
+        code, out, _ = self.kwf("show", "A", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["row"]["state"], "queued")
+        self.assertEqual(data["brief"], "do the thing")
+
+    def test_show_refuses_an_unknown_slice(self):
+        code, _, err = self.kwf("show", "ZZ")
+        self.assertEqual(code, 1)
+        self.assertIn("no slice or ledger row", err)
+
+
+class NoCollateralDamage(Base):
+    def test_a_full_flow_leaves_a_file_outside_the_plan_byte_identical(self):
+        before = self.digest(self.sentinel)
+        self.add("A")
+        self.add("B")
+        self.kwf("move", "B", "--before", "A")
+        self.kwf("land", "A", "--commit", "abcdef1")
+        self.kwf("fail", "B", "--reason", "the delegate did not start")
+        self.kwf("status")
+        self.kwf("next")
+        self.assertEqual(self.digest(self.sentinel), before)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
