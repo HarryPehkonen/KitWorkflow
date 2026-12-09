@@ -42,7 +42,9 @@ kwf.py status [--json]                  the ledger, the directories, and any dis
 ```
 
 `docs/STATE.md` carries the rendered diagrams; `machine.toml` is the source and marks every edge
-**implemented** or **contract**, so the page shows what is built and what is only agreed.
+**implemented** or **contract**, so the page shows what is built and what is only agreed. The table
+also **decides legality**: an event it does not permit from a state is refused, with the table's own
+reason and escape, rather than with a second opinion written in the code.
 
 Exit codes are fixed: `0` ok, `1` refused or failed, `2` usage or configuration, `3` a guard
 stopped it. Every write is read back before it is believed.

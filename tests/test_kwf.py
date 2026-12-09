@@ -173,7 +173,8 @@ class Move(Base):
         self.kwf("land", "A", "--commit", "deadbeef01")
         code, _, err = self.kwf("move", "A", "--before", "B")
         self.assertEqual(code, 1)
-        self.assertIn("is 'landed' and cannot be reordered", err)
+        self.assertIn("refused from 'landed'", err)
+        self.assertIn("queue a new slice", err)
         self.assertEqual(self.row("A")["state"], "landed")
 
     def test_move_refuses_an_unknown_slice(self):
@@ -410,6 +411,68 @@ class NoCollateralDamage(Base):
         self.kwf("status")
         self.kwf("next")
         self.assertEqual(self.digest(self.sentinel), before)
+
+
+class TableGovernsBehaviour(Base):
+    """The table is the authority, so the code must agree with it -- not merely the page."""
+
+    def prepare(self, state):
+        if state == "queued":
+            self.add("A")
+        elif state == "landed":
+            self.add("A")
+            self.kwf("land", "A", "--commit", "abc1234")
+        elif state == "failed":
+            self.add("A")
+            self.kwf("fail", "A", "--reason", "the delegate did not start")
+        else:
+            raise AssertionError("no way to build the state %r yet" % state)
+
+    def event_args(self, event):
+        return {
+            "land": ["land", "A", "--commit", "abc1234"],
+            "fail": ["fail", "A", "--reason", "again"],
+            "move": ["move", "A", "--to", "1"],
+        }[event]
+
+    def test_every_reachable_state_and_event_pair_behaves_as_the_table_says(self):
+        sys.path.insert(0, ROOT)
+        import kwf
+        checked = 0
+        for state in ("queued", "landed", "failed"):
+            for event in ("land", "fail", "move"):
+                expected = 0 if kwf.allowed(state, event) else 1
+                with self.subTest(state=state, event=event):
+                    self.tearDown()
+                    self.setUp()
+                    self.prepare(state)
+                    code, _, err = self.kwf(*self.event_args(event))
+                    self.assertEqual(code, expected,
+                                     "%s/%s: expected %d, got %d: %s"
+                                     % (state, event, expected, code, err.strip()))
+                    checked += 1
+        self.assertEqual(checked, 9)
+
+    def test_landing_a_failed_slice_is_a_contract_edge_and_is_refused(self):
+        self.add("A")
+        self.kwf("fail", "A", "--reason", "the wrapper died")
+        code, _, err = self.kwf("land", "A", "--commit", "abc1234")
+        self.assertEqual(code, 1)
+        self.assertIn("not permitted from 'failed'", err)
+
+    def test_failing_a_landed_slice_is_refused_with_the_table_why_and_escape(self):
+        self.add("A")
+        self.kwf("land", "A", "--commit", "abc1234")
+        code, _, err = self.kwf("fail", "A", "--reason", "late")
+        self.assertEqual(code, 1)
+        self.assertIn("refused from 'landed'", err)
+        self.assertIn("a later failure is a new slice", err)
+
+    def test_re_landing_with_a_corrected_commit_is_noted_as_a_correction(self):
+        self.add("A")
+        self.kwf("land", "A", "--commit", "1111111")
+        self.kwf("land", "A", "--commit", "2222222")
+        self.assertIn("commit corrected from 1111111", self.row("A")["note"])
 
 
 if __name__ == "__main__":

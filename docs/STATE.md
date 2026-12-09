@@ -24,8 +24,12 @@ stateDiagram-v2
     failed --> queued : S7 retry [contract]
     failed --> failed : S8 park [contract]
     failed --> landed : S9 repair-ok [contract]
+    queued --> landed : S10 land [implemented]
+    queued --> failed : S11 fail [implemented]
+    landed --> landed : S12 land [implemented]
+    failed --> failed : S13 fail [implemented]
     note right of failed : refused move: the queue is for work that has not run
-    note right of landed : refused move: the order of the queue is not a property of work that has run; start: a landed slice is on dev; changing it is a new slice, not a re-run
+    note right of landed : refused fail: a landed slice is history; a later failure is a new slice; move: the order of the queue is not a property of work that has run; start: a landed slice is on dev; changing it is a new slice, not a re-run
 ```
 <!-- END GENERATED slice -->
 

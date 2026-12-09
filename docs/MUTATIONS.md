@@ -23,6 +23,8 @@ Three mutations, three catches, no collateral red; the suite passed again after 
 | M4 | a transition added whose `to` state does not exist | **10 red**: the table, the renderer, the reachability checks and the page comparison all refuse it |
 | M5 | `I-5` removed from the only edge that guards it | 1 red: `test_every_invariant_in_the_requirements_is_claimed_by_an_edge_or_a_view` -- an invariant with no mechanism is caught |
 | M6 | `docs/STATE.md` hand-edited (`S1 queue [implemented]` -> `[done]`) | 1 red: `test_docs_state_md_carries_exactly_the_current_render` -- the page cannot drift from the table |
+| M7 | `land` stops asking the table (`require_legal` removed from the verb) | 3 red: the nine-pair behaviour check and the contract-edge refusal |
+| M8 | an implemented row (`queued --fail--> failed`) demoted to `contract` | 9 red: every fail-path test, the behaviour check, and the page -- the code and the table cannot disagree quietly |
 
 M4's breadth is the point worth keeping: a table that is the source of both the picture and (later)
 the transitions fails loudly in every direction, rather than rendering a diagram nobody checks.

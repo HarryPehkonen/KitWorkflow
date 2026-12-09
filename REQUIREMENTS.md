@@ -328,6 +328,34 @@ KitWorkflow is compatible with it, not a replacement that renames everything. Wh
    effective configuration, so a stale description can be caught by comparing rather than by
    remembering.
 
+### FR-12 A gate verdict carries a classification, not a boolean
+
+1. A verdict records a class from a closed vocabulary: **ours** (the code), **instrument** (a
+   sanitiser, a checker, a build configuration), **environment** (machine, checkout, toolchain), and
+   **unknown**.
+2. The class is a claim with its evidence attached: "tests failed under tsan with no race reported"
+   is a class and a sentence, not a flag.
+3. A mixed or unreadable cause is recorded as **ours**. The default must blame the code, because the
+   other direction is how a real defect gets dismissed as the instrument's fault.
+4. The record answers two different questions, and they must be separable: has this project ever
+   failed because of its own code, and has it ever failed at all. A green run over a suite that
+   skipped its slow tests is a third fact again, and it belongs in the note.
+5. A class is never inferred from a pass/fail column. "Gate failed" with no class is a record that
+   teaches nothing to the person reading it a week later.
+
+### FR-13 The transition table decides legality
+
+1. **The table is the workflow, and the code walks it.** `machine.toml` decides whether an event is
+   legal from a state; the code supplies the effect through a handler named after the event. A new
+   transition is a row plus a handler, never another `if`.
+2. The code carries no second opinion. Every pair the code accepts exists in the table as an
+   **implemented** row, and every implemented row is reachable through the code -- a test walks both
+   directions, because a page that matches the table proves nothing about the program.
+3. An event that is legal in the table but not built is refused as clearly as a forbidden one, and
+   says plainly that it is a contract edge and not yet real.
+4. A refusal names the state, the table's own reason, and the escape.
+5. Deleting a row removes the capability. That is the property no amount of documentation has.
+
 ## 5. Non-functional requirements
 
 ### NFR-1 Agent-first interface
@@ -407,6 +435,10 @@ nothing about it. Every rule below applies to every verb and every guard.
 8. **A test that stays green under sabotage is not evidence.** It is either fixed or deleted, and the
    mutation, its expected red set and its actual red set are recorded in a mutation list kept beside
    the tests, so the next reader can see which rules have been tried in earnest.
+9. **A wall-clock assertion is not a correctness test.** Keep the assertion that proves the answer --
+   a checksum, an equality, a count -- and print the elapsed time as information for a human. Two
+   correct builds of the same source disagree on time by a factor, so a time threshold in a gate is a
+   liability that fails for reasons that have nothing to do with the code.
 
 ### NFR-5 An agent can work with it quickly and easily
 
@@ -511,12 +543,23 @@ the first slices are run rather than held up beforehand.
 ## 8. What exists today
 
 `kwf.py` implements the record core: FR-1 and FR-3, the recording half of FR-6, the exit-code scheme
-of NFR-1.3, and the test rules of NFR-4. `machine.toml` states both machines as data and
-`kwf.py graph` renders it, but the transitions marked **contract** are exactly the part that is not
-built: nothing yet moves a slice from `queued` to `running`, and no batch exists in the record. It
+of NFR-1.3, and the test rules of NFR-4. `machine.toml` states both machines as data, `kwf.py graph`
+renders it, and **the table now decides legality** for `land`, `fail` and `move`: an event the table
+does not permit is refused with the table's own reason and escape (FR-13). The transitions marked
+**contract** are exactly the part that is not built -- nothing yet moves a slice from `queued` to
+`running`, no batch exists in the record, and `land` from `failed` is refused as a contract edge. It
 calls no gate (FR-5), reads no run records, and has no dashboard projection (FR-7).
 Everything else in this document is still a contract rather than code, and the tests and
 `docs/MUTATIONS.md` are the evidence for the part that is code.
+
+An outside review -- issue #1, 2026-12-09, written by an agent that had just spent a day running the
+PROTEKT workflow this repo formalises -- supplied four things now in this document. The central one
+is the decision that the table is the workflow and the code walks it (FR-13); then the verdict
+classification (FR-12); then the rule that a wall-clock assertion is not a correctness test (NFR-4.9);
+and the observation that a page matching the table proves nothing about the program, which is why
+FR-13.2 requires a test that walks both directions. The review asked that nothing be adopted without
+the owner's word: all four are recorded here as adopted by the assistant, and any of them can be
+overruled without disturbing the rest.
 
 ## 9. Provenance
 

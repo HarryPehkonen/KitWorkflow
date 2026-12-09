@@ -461,11 +461,7 @@ def cmd_move(store, opts):
     row = store.find(letter)
     if row is None:
         raise Refused("move: no ledger row for '%s'" % letter)
-    if row["state"] in STARTED or row["state"] == "gate":
-        raise Refused("move: '%s' is '%s' and cannot be reordered; only a queued slice can move"
-                      % (letter, row["state"]))
-    if row["state"] != "queued":
-        raise Refused("move: '%s' is '%s', not queued" % (letter, row["state"]))
+    require_legal(letter, row["state"], "move")
     files = store.queue_files()
     order = [slice_letter(path) for path in files]
     if letter not in order:
@@ -518,8 +514,14 @@ def cmd_land(store, opts):
     if not HASH_RE.match(commit):
         raise Usage("land: '%s' is not a commit hash (7 to 40 lower-case hex characters)" % commit)
     row = store.find(letter)
-    subject = opts["subject"] or (row or {}).get("subject", "")
-    store.upsert(letter, subject=subject, state="landed", commit=commit)
+    if row is None:
+        raise Refused("land: no ledger row for '%s' -- a slice is queued before it can land"
+                      % letter)
+    require_legal(letter, row["state"], "land")
+    subject = opts["subject"] or row.get("subject", "")
+    note = "" if row["state"] != "landed" or row["commit"] == commit else \
+        "commit corrected from %s" % (row["commit"] or "<none>")
+    store.upsert(letter, subject=subject, state="landed", commit=commit, note=note)
     moved = store.move_slices(letter, "done")
     back = store.find(letter)
     if back["state"] != "landed" or back["commit"] != commit:
@@ -533,6 +535,10 @@ def cmd_fail(store, opts):
     reason = opts["reason"] or ""
     if not letter or not reason:
         raise Usage("usage: fail ID --reason TEXT [--log PATH]")
+    row = store.find(letter)
+    if row is None:
+        raise Refused("fail: no ledger row for '%s' -- queue it first" % letter)
+    require_legal(letter, row["state"], "fail")
     note = reason if not opts["log"] else "%s [log: %s]" % (reason, opts["log"])
     store.upsert(letter, state="failed", note=note)
     moved = store.move_slices(letter, "failed")
@@ -560,13 +566,61 @@ def load_machine(path=None):
         raise Usage("machine table cannot be read: %s (%s)" % (path, exc))
 
 
-def numbered(transitions):
+_MACHINE = None
+
+
+def machine():
+    global _MACHINE
+    if _MACHINE is None:
+        _MACHINE = load_machine()
+    return _MACHINE
+
+
+def transitions(which="slice"):
+    return machine()["machine"][which]["transition"]
+
+
+def allowed(state, event, which="slice"):
+    """Implemented rows that permit this event from this state. The table is the authority."""
+    return [row for row in transitions(which)
+            if row["event"] == event and row["from"] == state and row["status"] == "implemented"]
+
+
+def events_from(state, which="slice"):
+    return sorted({row["event"] for row in transitions(which)
+                   if row["from"] == state and row["status"] == "implemented"})
+
+
+def refusal_for(state, event, which="slice"):
+    """The table's own explanation for a refused pair, when it has one."""
+    for row in machine()["machine"][which].get("forbidden", []):
+        if row["from"] == state and row["event"] == event:
+            return row
+    return None
+
+
+def require_legal(letter, state, event, which="slice"):
+    if allowed(state, event, which):
+        return
+    refused = refusal_for(state, event, which)
+    if refused:
+        raise Refused("%s: '%s' is refused from '%s' -- %s. What to do: %s"
+                      % (event, letter, state, refusal_text(refused), refused["escape"]))
+    listing = events_from(state, which)
+    raise Refused("%s: '%s' is not permitted from '%s' by the transition table; from that state: %s"
+                  % (event, letter, state, ", ".join(listing) if listing else "nothing"))
+
+
+def refusal_text(row):
+    return row["why"]
+
+
+def numbered(transitions_list):
     """Transitions in their own numbered order, so the render is deterministic."""
     def key(item):
         digits = "".join(c for c in item["id"] if c.isdigit())
         return (item["id"][:1], int(digits or 0))
-    return sorted(transitions, key=key)
-
+    return sorted(transitions_list, key=key)
 
 def render_mermaid(machine, which):
     out = []
