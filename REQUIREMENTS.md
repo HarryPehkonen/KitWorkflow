@@ -511,10 +511,12 @@ the first slices are run rather than held up beforehand.
 ## 8. What exists today
 
 `kwf.py` implements the record core: FR-1 and FR-3, the recording half of FR-6, the exit-code scheme
-of NFR-1.3, and the test rules of NFR-4. It calls no gate (FR-5), knows no batches (FR-2), reads no
-run records and has no dashboard projection (FR-7). Everything else in this document is still a
-contract rather than code, and the tests and `docs/MUTATIONS.md` are the evidence for the part that
-is code.
+of NFR-1.3, and the test rules of NFR-4. `machine.toml` states both machines as data and
+`kwf.py graph` renders it, but the transitions marked **contract** are exactly the part that is not
+built: nothing yet moves a slice from `queued` to `running`, and no batch exists in the record. It
+calls no gate (FR-5), reads no run records, and has no dashboard projection (FR-7).
+Everything else in this document is still a contract rather than code, and the tests and
+`docs/MUTATIONS.md` are the evidence for the part that is code.
 
 ## 9. Provenance
 

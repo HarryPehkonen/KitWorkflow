@@ -14,8 +14,19 @@ silently undo the fix, which is why the copy is taken after.
 | M2 | `add` accepts an id already in the record (duplicate check replaced by `if False`) | `test_add_refuses_an_id_already_in_the_record` | same, 1 failure, exit 1 |
 | M3 | `status` stops reporting a queued row with no `.slice` file | `test_status_reports_a_queued_row_with_no_file` | same, 1 failure, exit 1 |
 
-Three mutations, three catches, no collateral red. Digest before and after the restore:
-`2830b35638b1649def5e63318e1aa95e` both times; the suite then ran 43 tests, all passing.
+Three mutations, three catches, no collateral red; the suite passed again after each restore.
+
+## M4 to M6: the state machine table
+
+| # | Mutation | Result |
+|---|----------|--------|
+| M4 | a transition added whose `to` state does not exist | **10 red**: the table, the renderer, the reachability checks and the page comparison all refuse it |
+| M5 | `I-5` removed from the only edge that guards it | 1 red: `test_every_invariant_in_the_requirements_is_claimed_by_an_edge_or_a_view` -- an invariant with no mechanism is caught |
+| M6 | `docs/STATE.md` hand-edited (`S1 queue [implemented]` -> `[done]`) | 1 red: `test_docs_state_md_carries_exactly_the_current_render` -- the page cannot drift from the table |
+
+M4's breadth is the point worth keeping: a table that is the source of both the picture and (later)
+the transitions fails loudly in every direction, rather than rendering a diagram nobody checks.
+
 
 ## Negative controls for the gate itself
 

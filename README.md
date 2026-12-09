@@ -37,7 +37,12 @@ kwf.py status [--json]                  the ledger, the directories, and any dis
                                         reorder QUEUED slices only; a started slice is refused
        land ID --commit HASH            record a landing; the .slice moves to done/
        fail ID --reason TEXT [--log P]  record a failure; the .slice moves to failed/
+       graph [--format mermaid|table] [--diagram slice|batch|all]
+                                        the two state machines, rendered from machine.toml
 ```
+
+`docs/STATE.md` carries the rendered diagrams; `machine.toml` is the source and marks every edge
+**implemented** or **contract**, so the page shows what is built and what is only agreed.
 
 Exit codes are fixed: `0` ok, `1` refused or failed, `2` usage or configuration, `3` a guard
 stopped it. Every write is read back before it is believed.

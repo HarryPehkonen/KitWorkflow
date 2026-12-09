@@ -543,12 +543,93 @@ def cmd_fail(store, opts):
     return 0
 
 
+# ---------------------------------------------------------------- machine
+
+MACHINE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "machine.toml")
+
+
+def load_machine(path=None):
+    import tomllib
+    path = path or MACHINE_FILE
+    if not os.path.exists(path):
+        raise Usage("no machine table at %s" % path)
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except Exception as exc:  # noqa: BLE001 - a parse fault is a configuration fault
+        raise Usage("machine table cannot be read: %s (%s)" % (path, exc))
+
+
+def numbered(transitions):
+    """Transitions in their own numbered order, so the render is deterministic."""
+    def key(item):
+        digits = "".join(c for c in item["id"] if c.isdigit())
+        return (item["id"][:1], int(digits or 0))
+    return sorted(transitions, key=key)
+
+
+def render_mermaid(machine, which):
+    out = []
+    out.append("stateDiagram-v2")
+    spec = machine["machine"][which]
+    out.append("    [*] --> %s" % spec["initial"])
+    notes = {}
+    for item in numbered(spec.get("transition", [])):
+        out.append("    %s --> %s : %s %s [%s]"
+                   % (item["from"], item["to"], item["id"], item["event"], item["status"]))
+    for item in spec.get("forbidden", []):
+        notes.setdefault(item["from"], set()).add("%s: %s" % (item["event"], item["why"]))
+    for state in sorted(notes):
+        text = "; ".join(sorted(notes[state]))
+        out.append("    note right of %s : refused %s" % (state, text))
+    return "\n".join(out)
+
+
+def render_table(machine, which):
+    spec = machine["machine"][which]
+    out = ["%s  initial=%s  terminal=%s"
+           % (which.upper(), spec["initial"], ",".join(spec["terminal"])), ""]
+    header = "  %-10s %-14s %-10s %-12s %-46s %s" % ("from", "event", "to", "status", "guard",
+                                                      "invariants")
+    out.append(header)
+    out.append("  " + "-" * (len(header) - 2))
+    for item in numbered(spec.get("transition", [])):
+        out.append("  %-10s %-14s %-10s %-12s %-46s %s"
+                   % (item["from"], item["event"], item["to"], item["status"],
+                      item["guard"][:46], ",".join(item.get("guard_by", []))))
+    refusals = spec.get("forbidden", [])
+    if refusals:
+        out.append("")
+        out.append("  REFUSED")
+        for item in refusals:
+            out.append("  %-10s %-14s %s" % (item["from"], item["event"], item["why"]))
+            out.append("  %-10s %-14s -> %s" % ("", "escape", item["escape"]))
+    return "\n".join(out)
+
+
+def cmd_graph(store, opts):
+    machine = load_machine()
+    which = opts["diagram"] or "all"
+    if which not in ("slice", "batch", "all"):
+        raise Usage("graph: --diagram must be slice, batch or all")
+    fmt = opts["format"] or "mermaid"
+    if fmt not in ("mermaid", "table"):
+        raise Usage("graph: --format must be mermaid or table")
+    names = ["slice", "batch"] if which == "all" else [which]
+    blocks = []
+    for name in names:
+        blocks.append((render_table if fmt == "table" else render_mermaid)(machine, name))
+    print("\n\n".join(blocks))
+    return 0
+
+
 # ---------------------------------------------------------------- entry
 
 def parse(argv):
     opts = {"json": False, "plan": os.environ.get("KWF_PLAN") or os.getcwd(),
             "args": [], "brief": None, "msg": None, "subject": None, "commit": None,
-            "reason": None, "log": None, "before": None, "after": None, "to": None}
+            "reason": None, "log": None, "before": None, "after": None, "to": None,
+            "format": None, "diagram": None}
     rest = []
     index = 0
     while index < len(argv):
@@ -561,7 +642,7 @@ def parse(argv):
                 raise Usage("--plan needs a directory")
             opts["plan"] = argv[index]
         elif item in ("--brief", "--msg", "--subject", "--commit", "--reason", "--log",
-                      "--before", "--after", "--to"):
+                      "--before", "--after", "--to", "--format", "--diagram"):
             index += 1
             if index >= len(argv):
                 raise Usage("%s needs a value" % item)
@@ -591,6 +672,8 @@ def to_int(text):
 def main(argv):
     try:
         opts = parse(argv)
+        if opts["verb"] == "graph":
+            return cmd_graph(None, opts)
         plan = os.path.abspath(opts["plan"])
         with Store(plan) as store:
             store.problem()
@@ -617,7 +700,7 @@ def main(argv):
             sys.stderr.write("kwf: %s\n" % exc)
         script = os.path.basename(sys.argv[0])
         sys.stderr.write(
-            "usage: %s status|next|show|add|move|land|fail [options] [--plan DIR] [--json]\n" % script)
+            "usage: %s status|next|show|add|move|land|fail|graph [options] [--plan DIR] [--json]\n" % script)
         return 2
     except Guard as exc:
         sys.stderr.write("kwf: STOPPED: %s\n" % exc)

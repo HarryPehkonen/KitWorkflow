@@ -1,0 +1,252 @@
+# machine.toml -- the two state machines, as data.
+#
+# ONE SOURCE. `kwf.py graph` renders this file as Mermaid, and docs/STATE.md carries that render
+# verbatim with a test that they match. A diagram drawn by hand drifts; a diagram rendered from the
+# same table the engine reads cannot.
+#
+# status = "implemented"   kwf.py does this today
+# status = "contract"      required by REQUIREMENTS.md, not built yet -- the gap, in place
+#
+# guard_by names the invariants an edge or a view enforces. Every I-n in REQUIREMENTS.md must be
+# claimed by at least one edge or view, or it is prose with no mechanism; a test enforces that.
+
+[meta]
+generated_by = "kwf.py graph"
+
+# ---------------------------------------------------------------- slice
+
+[machine.slice]
+initial = "queued"
+terminal = ["landed"]
+
+[machine.slice.states]
+queued = { file = "queue", ledger = "queued" }
+running = { file = "claimed", ledger = "queued" }
+landed = { file = "done", ledger = "landed" }
+failed = { file = "failed", ledger = "failed" }
+
+[machine.slice.attributes]
+attempts = "how many runs this slice has had; the second escalates a tier"
+parked = "failed and waiting for the owner, not for a machine"
+defer_reason = "why the last attempt did not start; the slice stays queued"
+
+[[machine.slice.transition]]
+id = "S1"
+from = "queued"
+event = "queue"
+to = "queued"
+status = "implemented"
+guard = "the id is new and the brief exists"
+guard_by = ["I-4"]
+effect = "write queue/NNN-ID.slice; write a queued ledger row"
+
+[[machine.slice.transition]]
+id = "S2"
+from = "queued"
+event = "move"
+to = "queued"
+status = "implemented"
+guard = "only a queued slice moves, and the order is read back"
+guard_by = ["I-4", "I-5"]
+effect = "rename the queue prefixes; refuse if the order does not read back"
+
+[[machine.slice.transition]]
+id = "S3"
+from = "queued"
+event = "start"
+to = "running"
+status = "contract"
+guard = "one slice at a time; tree clean; no delegate alive"
+guard_by = ["I-4"]
+effect = "claim the .slice into claimed/<runner>/"
+
+[[machine.slice.transition]]
+id = "S4"
+from = "running"
+event = "run-ok"
+to = "landed"
+status = "contract"
+guard = "a commit exists, the fast tier is green for it, and the remote holds it"
+guard_by = ["I-1", "I-3"]
+effect = "ledger row landed + commit; the .slice moves to done/"
+
+[[machine.slice.transition]]
+id = "S5"
+from = "running"
+event = "run-fail"
+to = "failed"
+status = "contract"
+guard = "the failure is attributed: delegate, wrapper, timeout, or a refused push"
+guard_by = ["I-7"]
+effect = "ledger row failed + the attributed reason and the log path; .slice to failed/"
+
+[[machine.slice.transition]]
+id = "S6"
+from = "running"
+event = "defer"
+to = "queued"
+status = "contract"
+guard = "a guard refused to start: tree dirty, or a delegate already alive"
+guard_by = ["I-7", "I-8"]
+effect = "record the defer reason; return the .slice to queue/; nothing else changes"
+
+[[machine.slice.transition]]
+id = "S7"
+from = "failed"
+event = "retry"
+to = "queued"
+status = "contract"
+guard = "attempts is below the retry limit; the second attempt escalates a tier"
+guard_by = ["I-4"]
+effect = "increment attempts; clear parked; .slice back to queue/"
+
+[[machine.slice.transition]]
+id = "S8"
+from = "failed"
+event = "park"
+to = "failed"
+status = "contract"
+guard = "the retry limit is spent, or the decision is not a machine's"
+guard_by = ["I-8"]
+effect = "set the parked flag; status shows it as needing the owner"
+
+[[machine.slice.transition]]
+id = "S9"
+from = "failed"
+event = "repair-ok"
+to = "landed"
+status = "contract"
+guard = "a new commit carries the repair and the fast tier is green for it"
+guard_by = ["I-1", "I-3"]
+effect = "ledger row landed + the new commit; .slice to done/"
+
+[[machine.slice.forbidden]]
+from = "landed"
+event = "start"
+why = "a landed slice is on dev; changing it is a new slice, not a re-run"
+escape = "queue a new slice that names this one"
+
+[[machine.slice.forbidden]]
+from = "landed"
+event = "move"
+why = "the order of the queue is not a property of work that has run"
+escape = "queue a new slice"
+
+[[machine.slice.forbidden]]
+from = "failed"
+event = "move"
+why = "the queue is for work that has not run"
+escape = "retry it, which returns it to queued, then move it"
+
+# ---------------------------------------------------------------- batch
+
+[machine.batch]
+initial = "collecting"
+terminal = ["landed"]
+
+[machine.batch.states]
+collecting = { open = "yes", ledger = "no row yet" }
+gating = { open = "no -- the batch closes the moment its gate starts", ledger = "no row yet" }
+gate-red = { open = "no", ledger = "no row yet" }
+gated = { open = "no", ledger = "no row yet" }
+landed = { open = "no", ledger = "a gate row for the frozen hash" }
+
+[machine.batch.attributes]
+tip = "the hash the gate froze; it never moves after the gate starts"
+close_condition = "the time or set the driver armed"
+armed_by = "who armed it"
+
+[[machine.batch.transition]]
+id = "B1"
+from = "collecting"
+event = "arm"
+to = "collecting"
+status = "contract"
+guard = "the driver names a condition; a machine never invents one"
+guard_by = ["I-8"]
+effect = "record the condition and who armed it; the batch stays open"
+
+[[machine.batch.transition]]
+id = "B2"
+from = "collecting"
+event = "close"
+to = "gating"
+status = "contract"
+guard = "the driver said so, or an armed condition fired"
+guard_by = ["I-8"]
+effect = "freeze the tip by hash; the batch is now closed; start the gate"
+
+[[machine.batch.transition]]
+id = "B3"
+from = "gating"
+event = "gate-green"
+to = "gated"
+status = "contract"
+guard = "the verdict names this exact hash"
+guard_by = ["I-2", "I-3"]
+effect = "record the verdict against the hash"
+
+[[machine.batch.transition]]
+id = "B4"
+from = "gating"
+event = "gate-red"
+to = "gate-red"
+status = "contract"
+guard = "a stage failed and the verdict names this exact hash"
+guard_by = ["I-3"]
+effect = "record the failing stage; dev may take a repair commit"
+
+[[machine.batch.transition]]
+id = "B5"
+from = "gate-red"
+event = "repair"
+to = "gating"
+status = "contract"
+guard = "a new commit on dev carries the fix; the whole gate runs again"
+guard_by = ["I-3"]
+effect = "freeze the new tip; a full re-run, never a partial"
+
+[[machine.batch.transition]]
+id = "B6"
+from = "gated"
+event = "land"
+to = "landed"
+status = "contract"
+guard = "push the frozen hash to main; read the remote back and compare"
+guard_by = ["I-2", "I-3", "I-9"]
+effect = "push <hash>:main; read back; record both hashes"
+
+[[machine.batch.transition]]
+id = "B7"
+from = "gated"
+event = "land-unverified"
+to = "gated"
+status = "contract"
+guard = "the push did not change the remote, and the tree is unchanged since the gate"
+guard_by = ["I-9", "I-8"]
+effect = "push the same hash again without re-gating"
+
+[[machine.batch.forbidden]]
+from = "collecting"
+event = "land"
+why = "a batch lands only after its gate; there is no verdict for any hash yet"
+escape = "close it, which starts the gate"
+
+[[machine.batch.forbidden]]
+from = "gating"
+event = "land"
+why = "the gate has not answered for this hash"
+escape = "wait for gate-green"
+
+[[machine.batch.forbidden]]
+from = "landed"
+event = "gate-red"
+why = "a landed batch is closed; a later failure is a new batch"
+escape = "open the next batch with a repair slice"
+
+# ---------------------------------------------------------------- views
+
+[views]
+status = "a projection of the ledger, never a second record; I-6"
+graph = "rendered from this file, never drawn by hand; I-6"
+note = "generated from the ledger, written, read back and compared; I-6"
