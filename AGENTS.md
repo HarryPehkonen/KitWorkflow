@@ -12,8 +12,11 @@ write code.
 
 ## State of the repository
 
-Requirements only. **No code exists yet, and none should be implied to exist.** Do not report a
-capability because a document describes it.
+Code has started: `kwf.py` is the ledger core (standard library only), with 43 tests, a KitCI gate in
+`gate.toml`, and `docs/MUTATIONS.md` recording what the suite has been made to notice.
+
+Most of `REQUIREMENTS.md` describes what does **not** exist yet -- no gate call, no batches, no run
+records, no dashboard. Do not report a capability because a document describes it.
 
 ## Rules for work in this repository
 
@@ -27,10 +30,11 @@ capability because a document describes it.
 - Canadian spelling, by the owner's ruling.
 - Licence is Unlicense; every file is public domain.
 
-## When there is code
+## Working in the code
 
-Python, standard library only, no install step. Tests live in this repository and run under this
-repository's own gate. State is files on disk; an atomic claim is a `rename(2)`.
+Python, standard library only, no install step. Run the gate with `kit-ci --tier fast` (ascii, tests,
+stdlib) -- or `kit-ci` for everything. Tests live in `tests/` and must run in seconds. State is files
+on disk; writes are temp-then-rename under a lock, and every write is read back.
 
 Every verb must be non-interactive, machine-readable on request, and must exit with one of the
 fixed codes the requirements name. An error names the guard that refused and the documented way
