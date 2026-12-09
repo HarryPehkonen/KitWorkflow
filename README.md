@@ -37,6 +37,7 @@ kwf.py status [--json]                  the ledger, the directories, and any dis
                                         reorder QUEUED slices only; a started slice is refused
        land ID --commit HASH            record a landing; the .slice moves to done/
        fail ID --reason TEXT [--log P]  record a failure; the .slice moves to failed/
+       log [ID] [--json]                the event log: one JSON object per line, appended
        graph [--format mermaid|table] [--diagram slice|batch|all]
                                         the two state machines, rendered from machine.toml
 ```
@@ -45,6 +46,10 @@ kwf.py status [--json]                  the ledger, the directories, and any dis
 **implemented** or **contract**, so the page shows what is built and what is only agreed. The table
 also **decides legality**: an event it does not permit from a state is refused, with the table's own
 reason and escape, rather than with a second opinion written in the code.
+
+Every verb that changes something appends exactly one line to `events.jsonl` -- the event, the
+slice, the state it came from and the state it reached, and why. The ledger says where a slice is;
+the log says how it got there. Both are readable by a program and by a person.
 
 Exit codes are fixed: `0` ok, `1` refused or failed, `2` usage or configuration, `3` a guard
 stopped it. Every write is read back before it is believed.

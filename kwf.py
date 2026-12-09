@@ -45,6 +45,7 @@ DEFAULT_PATHS = {
     "claimed": "claimed",
     "done": "done",
     "failed": "failed",
+    "events": "events.jsonl",
 }
 HASH_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
@@ -211,6 +212,20 @@ class Store:
         if back is None or back["state"] != (state if state is not None else back["state"]):
             raise Refused("the row for %s did not read back as written" % letter)
         return back
+
+    # --- event log ------------------------------------------------------
+    def record(self, event, letter, before="", after="", note="", **extra):
+        """One event, one line, appended. The log is evidence; the ledger is state."""
+        path = self.paths["events"]
+        entry = {"ts": now(), "event": event, "letter": letter, "from": before, "to": after}
+        if note:
+            entry["note"] = clean(note)
+        entry.update({k: v for k, v in extra.items() if v not in ("", None)})
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
 
     # --- slice files ----------------------------------------------------
     def queue_files(self):
@@ -450,6 +465,7 @@ def cmd_add(store, opts):
     if back["letter"] != letter or back["brief"] != opts["brief"]:
         raise Refused("add: the slice file did not read back as written: %s" % target)
     store.upsert(letter, subject=subject, state="queued", note="")
+    store.record("queue", letter, "", "queued", subject, brief=opts["brief"])
     say("queued %s -> %s" % (letter, os.path.relpath(target, store.plan)))
     return 0
 
@@ -498,6 +514,8 @@ def cmd_move(store, opts):
     back = [slice_letter(path) for path in store.queue_files()]
     if back != order:
         raise Refused("move: the queue did not read back in the requested order: %s" % back)
+    store.record("move", letter, "queued", "queued",
+                 "position %d" % (order.index(letter) + 1))
     say("queue order: %s" % " ".join(order))
     for path in store.queue_files():
         if slice_letter(path) == letter:
@@ -518,11 +536,23 @@ def cmd_land(store, opts):
         raise Refused("land: no ledger row for '%s' -- a slice is queued before it can land"
                       % letter)
     require_legal(letter, row["state"], "land")
+    if row["state"] == "queued" and not opts["backfill"]:
+        raise Refused("land: '%s' is queued and nothing has run it. Recording a commit without a "
+                      "run is a BACKFILL: pass --backfill, and say why with --why" % letter)
     subject = opts["subject"] or row.get("subject", "")
-    note = "" if row["state"] != "landed" or row["commit"] == commit else \
-        "commit corrected from %s" % (row["commit"] or "<none>")
+    if row["state"] != "landed":
+        note = ""
+    elif row["commit"] == commit:
+        note = "re-recorded"
+    else:
+        note = "commit corrected from %s" % (row["commit"] or "<none>")
+    if opts["backfill"]:
+        marker = ("backfill: %s" % opts["why"]) if opts["why"] else "backfill"
+        note = marker if not note else "%s; %s" % (note, marker)
+    before = row["state"]
     store.upsert(letter, subject=subject, state="landed", commit=commit, note=note)
     moved = store.move_slices(letter, "done")
+    store.record("land", letter, before, "landed", note, commit=commit)
     back = store.find(letter)
     if back["state"] != "landed" or back["commit"] != commit:
         raise Refused("land: the row did not read back as landed at %s" % commit)
@@ -542,10 +572,51 @@ def cmd_fail(store, opts):
     note = reason if not opts["log"] else "%s [log: %s]" % (reason, opts["log"])
     store.upsert(letter, state="failed", note=note)
     moved = store.move_slices(letter, "failed")
+    store.record("fail", letter, row["state"], "failed", note)
     back = store.find(letter)
     if back["state"] != "failed" or back["note"] != clean(note):
         raise Refused("fail: the row did not read back as failed")
     say("FAILED %s: %s (%d slice file(s) -> failed/)" % (letter, reason, moved))
+    return 0
+
+
+def cmd_log(store, opts):
+    """The event log: one JSON object per line, appended. Evidence, never state."""
+    path = store.paths["events"]
+    if not os.path.exists(path):
+        if not opts["json"]:
+            say("no events yet")
+        return 0
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    entries = []
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            raise Usage("%s line %d is not JSON: %s" % (path, number, line[:80]))
+        if not isinstance(entry, dict) or "event" not in entry or "letter" not in entry:
+            raise Usage("%s line %d is not an event record" % (path, number))
+        entries.append(entry)
+    wanted = opts["args"][0] if opts["args"] else None
+    if wanted:
+        entries = [entry for entry in entries if entry["letter"] == wanted]
+    if opts["json"]:
+        for entry in entries:
+            sys.stdout.write(json.dumps(entry, sort_keys=True) + "\n")
+        return 0
+    if not entries:
+        say("no events" + (" for %s" % wanted if wanted else ""))
+        return 0
+    for entry in entries:
+        move = "%s -> %s" % (entry.get("from") or "-", entry.get("to") or "-")
+        note = entry.get("note") or ""
+        commit = entry.get("commit")
+        say("%s  %-6s %-7s %-14s%s%s"
+            % (entry["ts"], entry["letter"], entry["event"], move,
+               ("  " + commit[:7]) if commit else "", ("  " + note) if note else ""))
     return 0
 
 
@@ -683,20 +754,22 @@ def parse(argv):
     opts = {"json": False, "plan": os.environ.get("KWF_PLAN") or os.getcwd(),
             "args": [], "brief": None, "msg": None, "subject": None, "commit": None,
             "reason": None, "log": None, "before": None, "after": None, "to": None,
-            "format": None, "diagram": None}
+            "format": None, "diagram": None, "backfill": False, "why": None}
     rest = []
     index = 0
     while index < len(argv):
         item = argv[index]
         if item == "--json":
             opts["json"] = True
+        elif item == "--backfill":
+            opts["backfill"] = True
         elif item == "--plan":
             index += 1
             if index >= len(argv):
                 raise Usage("--plan needs a directory")
             opts["plan"] = argv[index]
         elif item in ("--brief", "--msg", "--subject", "--commit", "--reason", "--log",
-                      "--before", "--after", "--to", "--format", "--diagram"):
+                      "--before", "--after", "--to", "--format", "--diagram", "--why"):
             index += 1
             if index >= len(argv):
                 raise Usage("%s needs a value" % item)
@@ -748,13 +821,15 @@ def main(argv):
                 return cmd_land(store, opts)
             if verb == "fail":
                 return cmd_fail(store, opts)
+            if verb == "log":
+                return cmd_log(store, opts)
             raise Usage("unknown verb '%s'" % verb)
     except Usage as exc:
         if str(exc):
             sys.stderr.write("kwf: %s\n" % exc)
         script = os.path.basename(sys.argv[0])
         sys.stderr.write(
-            "usage: %s status|next|show|add|move|land|fail|graph [options] [--plan DIR] [--json]\n" % script)
+            "usage: %s status|next|show|add|move|land|fail|log|graph [options] [--plan DIR] [--json]\n" % script)
         return 2
     except Guard as exc:
         sys.stderr.write("kwf: STOPPED: %s\n" % exc)

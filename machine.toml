@@ -126,7 +126,7 @@ from = "queued"
 event = "land"
 to = "landed"
 status = "implemented"
-guard = "a runner recorded the outcome elsewhere and names the commit; the note says backfilled"
+guard = "a runner recorded the outcome elsewhere; the verb requires --backfill and a reason"
 guard_by = ["I-4"]
 effect = "ledger row landed + the commit, the subject kept, the note marked backfilled; .slice to done/"
 

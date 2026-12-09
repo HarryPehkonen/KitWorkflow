@@ -170,7 +170,7 @@ class Move(Base):
         self.assertEqual(self.queue_names(), ["010-A.slice", "020-B.slice", "030-C.slice"])
 
     def test_move_refuses_a_started_slice_by_its_state(self):
-        self.kwf("land", "A", "--commit", "deadbeef01")
+        self.kwf("land", "A", "--commit", "deadbeef01", "--backfill")
         code, _, err = self.kwf("move", "A", "--before", "B")
         self.assertEqual(code, 1)
         self.assertIn("refused from 'landed'", err)
@@ -207,7 +207,7 @@ class Move(Base):
 class LandAndFail(Base):
     def test_land_records_the_commit_and_moves_the_slice_file(self):
         self.add("A")
-        code, out, _ = self.kwf("land", "A", "--commit", "deadbeefcafe")
+        code, out, _ = self.kwf("land", "A", "--commit", "deadbeefcafe", "--backfill")
         self.assertEqual(code, 0)
         self.assertIn("landed A deadbee", out)
         self.assertEqual(self.row("A")["state"], "landed")
@@ -218,8 +218,8 @@ class LandAndFail(Base):
 
     def test_landing_twice_replaces_the_row_and_does_not_append_one(self):
         self.add("A")
-        self.kwf("land", "A", "--commit", "1111111")
-        self.kwf("land", "A", "--commit", "2222222")
+        self.kwf("land", "A", "--commit", "1111111", "--backfill")
+        self.kwf("land", "A", "--commit", "2222222", "--backfill")
         rows = self.ledger()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["commit"], "2222222")
@@ -227,7 +227,7 @@ class LandAndFail(Base):
     def test_land_moves_a_landed_row_to_the_end_of_the_ledger(self):
         for letter in ("A", "B", "C"):
             self.add(letter)
-        self.kwf("land", "A", "--commit", "aaaaaaa")
+        self.kwf("land", "A", "--commit", "aaaaaaa", "--backfill")
         order = [row["letter"] for row in self.ledger()]
         self.assertEqual(order, ["B", "C", "A"])
 
@@ -299,7 +299,7 @@ class BrokenInput(Base):
         code, _, err = self.kwf("status")
         self.assertEqual(code, 2)
         self.assertIn("header", err)
-        code, _, _ = self.kwf("land", "A", "--commit", "deadbeef")
+        code, _, _ = self.kwf("land", "A", "--commit", "deadbeef", "--backfill")
         self.assertEqual(code, 2)
         self.assertEqual(self.digest(path), before)
 
@@ -406,7 +406,7 @@ class NoCollateralDamage(Base):
         self.add("A")
         self.add("B")
         self.kwf("move", "B", "--before", "A")
-        self.kwf("land", "A", "--commit", "abcdef1")
+        self.kwf("land", "A", "--commit", "abcdef1", "--backfill")
         self.kwf("fail", "B", "--reason", "the delegate did not start")
         self.kwf("status")
         self.kwf("next")
@@ -421,7 +421,7 @@ class TableGovernsBehaviour(Base):
             self.add("A")
         elif state == "landed":
             self.add("A")
-            self.kwf("land", "A", "--commit", "abc1234")
+            self.kwf("land", "A", "--commit", "abc1234", "--backfill")
         elif state == "failed":
             self.add("A")
             self.kwf("fail", "A", "--reason", "the delegate did not start")
@@ -430,7 +430,7 @@ class TableGovernsBehaviour(Base):
 
     def event_args(self, event):
         return {
-            "land": ["land", "A", "--commit", "abc1234"],
+            "land": ["land", "A", "--commit", "abc1234", "--backfill"],
             "fail": ["fail", "A", "--reason", "again"],
             "move": ["move", "A", "--to", "1"],
         }[event]
@@ -462,7 +462,7 @@ class TableGovernsBehaviour(Base):
 
     def test_failing_a_landed_slice_is_refused_with_the_table_why_and_escape(self):
         self.add("A")
-        self.kwf("land", "A", "--commit", "abc1234")
+        self.kwf("land", "A", "--commit", "abc1234", "--backfill")
         code, _, err = self.kwf("fail", "A", "--reason", "late")
         self.assertEqual(code, 1)
         self.assertIn("refused from 'landed'", err)
@@ -470,9 +470,123 @@ class TableGovernsBehaviour(Base):
 
     def test_re_landing_with_a_corrected_commit_is_noted_as_a_correction(self):
         self.add("A")
-        self.kwf("land", "A", "--commit", "1111111")
-        self.kwf("land", "A", "--commit", "2222222")
+        self.kwf("land", "A", "--commit", "1111111", "--backfill")
+        self.kwf("land", "A", "--commit", "2222222", "--backfill")
         self.assertIn("commit corrected from 1111111", self.row("A")["note"])
+
+
+class Backfill(Base):
+    def test_landing_a_queued_slice_without_the_flag_is_refused(self):
+        self.add("A")
+        code, _, err = self.kwf("land", "A", "--commit", "abc1234")
+        self.assertEqual(code, 1)
+        self.assertIn("BACKFILL", err)
+        self.assertIn("--backfill", err)
+        self.assertEqual(self.row("A")["state"], "queued")
+
+    def test_backfill_records_why_it_was_done(self):
+        self.add("A")
+        code, _, _ = self.kwf("land", "A", "--commit", "abc1234", "--backfill",
+                              "--why", "recorded from the remote after the fact")
+        self.assertEqual(code, 0)
+        self.assertIn("backfill: recorded from the remote after the fact", self.row("A")["note"])
+
+    def test_backfill_without_a_reason_still_says_it_was_one(self):
+        self.add("A")
+        self.kwf("land", "A", "--commit", "abc1234", "--backfill")
+        self.assertEqual(self.row("A")["note"], "backfill")
+
+
+class EventLogIsJSONL(Base):
+    def log_lines(self):
+        path = os.path.join(self.plan, "events.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [line for line in f.read().splitlines() if line.strip()]
+
+    def test_add_appends_one_json_object(self):
+        self.add("A")
+        lines = self.log_lines()
+        self.assertEqual(len(lines), 1)
+        entry = json.loads(lines[0])
+        self.assertEqual(entry["event"], "queue")
+        self.assertEqual(entry["letter"], "A")
+        self.assertEqual(entry["to"], "queued")
+        self.assertTrue(entry["ts"])
+
+    def test_every_verb_appends_its_own_line_in_order(self):
+        self.add("A")
+        self.kwf("move", "A", "--to", "1")
+        self.kwf("land", "A", "--commit", "abc1234", "--backfill")
+        events = [json.loads(line)["event"] for line in self.log_lines()]
+        self.assertEqual(events, ["queue", "move", "land"])
+
+    def test_a_landing_line_carries_the_commit_and_a_move_line_carries_the_position(self):
+        self.add("A")
+        self.kwf("move", "A", "--to", "1")
+        self.kwf("land", "A", "--commit", "abc1234", "--backfill")
+        entries = [json.loads(line) for line in self.log_lines()]
+        self.assertEqual(entries[1]["note"], "position 1")
+        self.assertEqual(entries[2]["commit"], "abc1234")
+        self.assertEqual(entries[2]["from"], "queued")
+        self.assertEqual(entries[2]["to"], "landed")
+
+    def test_a_failure_line_keeps_the_reason(self):
+        self.add("A")
+        self.kwf("fail", "A", "--reason", "the wrapper died", "--log", "/tmp/w-A.log")
+        entry = json.loads(self.log_lines()[-1])
+        self.assertEqual(entry["event"], "fail")
+        self.assertIn("the wrapper died", entry["note"])
+
+    def test_a_refused_verb_writes_nothing(self):
+        self.add("A")
+        before = self.log_lines()
+        code, _, _ = self.kwf("land", "A", "--commit", "abc1234")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.log_lines(), before)
+
+    def test_log_prints_every_event_and_filters_by_slice(self):
+        self.add("A")
+        self.add("B")
+        code, out, _ = self.kwf("log")
+        self.assertEqual(code, 0)
+        self.assertIn("queue", out)
+        code, out, _ = self.kwf("log", "B")
+        self.assertEqual(code, 0)
+        self.assertIn("B", out)
+        self.assertNotIn(" A ", out)
+
+    def test_log_json_is_one_object_per_line(self):
+        self.add("A")
+        self.kwf("fail", "A", "--reason", "x")
+        code, out, _ = self.kwf("log", "--json")
+        self.assertEqual(code, 0)
+        entries = [json.loads(line) for line in out.splitlines() if line.strip()]
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["event"], "queue")
+
+    def test_log_with_nothing_recorded_says_so(self):
+        code, out, _ = self.kwf("log")
+        self.assertEqual(code, 0)
+        self.assertIn("no events yet", out)
+
+    def test_a_malformed_line_is_refused_with_its_number(self):
+        self.add("A")
+        with open(os.path.join(self.plan, "events.jsonl"), "a", encoding="utf-8") as f:
+            f.write("this is not json\n")
+        code, _, err = self.kwf("log")
+        self.assertEqual(code, 2)
+        self.assertIn("line 2", err)
+        self.assertIn("not JSON", err)
+
+    def test_the_log_is_append_only(self):
+        self.add("A")
+        first = self.log_lines()[0]
+        self.add("B")
+        lines = self.log_lines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], first)
 
 
 if __name__ == "__main__":
