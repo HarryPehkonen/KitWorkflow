@@ -29,6 +29,7 @@ intended exits 1 and says so.
 
 import fcntl
 import json
+from datetime import datetime
 import os
 import re
 import sys
@@ -107,24 +108,28 @@ def load_paths(plan):
 class Store:
     """The ledger and the slice directories, under one lock and one atomic-write rule."""
 
-    def __init__(self, plan):
+    def __init__(self, plan, touch=True):
         self.plan = plan
         self.paths = load_paths(plan)
         self.ledger = self.paths["ledger"]
+        self.touch = touch
         self._lock = None
 
     # --- lock -----------------------------------------------------------
     def __enter__(self):
+        if not self.touch:
+            return self
         os.makedirs(self.plan, exist_ok=True)
         self._lock = open(os.path.join(self.plan, ".kwf.lock"), "a")
         fcntl.flock(self._lock, fcntl.LOCK_EX)
         return self
 
     def __exit__(self, *exc):
-        try:
-            fcntl.flock(self._lock, fcntl.LOCK_UN)
-        finally:
-            self._lock.close()
+        if self._lock is not None:
+            try:
+                fcntl.flock(self._lock, fcntl.LOCK_UN)
+            finally:
+                self._lock.close()
         return False
 
     # --- ledger ---------------------------------------------------------
@@ -580,13 +585,11 @@ def cmd_fail(store, opts):
     return 0
 
 
-def cmd_log(store, opts):
-    """The event log: one JSON object per line, appended. Evidence, never state."""
+def read_events(store):
+    """Every event record, validated. A malformed line is refused, never skipped."""
     path = store.paths["events"]
     if not os.path.exists(path):
-        if not opts["json"]:
-            say("no events yet")
-        return 0
+        return []
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
     entries = []
@@ -599,7 +602,22 @@ def cmd_log(store, opts):
             raise Usage("%s line %d is not JSON: %s" % (path, number, line[:80]))
         if not isinstance(entry, dict) or "event" not in entry or "letter" not in entry:
             raise Usage("%s line %d is not an event record" % (path, number))
+        try:
+            datetime.strptime(entry["ts"], "%Y-%m-%d %H:%M:%S")
+        except (KeyError, TypeError, ValueError):
+            raise Usage("%s line %d: ts %r is not 'YYYY-MM-DD HH:MM:SS'"
+                        % (path, number, entry.get("ts")))
         entries.append(entry)
+    return entries
+
+
+def cmd_log(store, opts):
+    """The event log: one JSON object per line, appended. Evidence, never state."""
+    entries = read_events(store)
+    if not entries:
+        if not opts["json"]:
+            say("no events yet")
+        return 0
     wanted = opts["args"][0] if opts["args"] else None
     if wanted:
         entries = [entry for entry in entries if entry["letter"] == wanted]
@@ -732,18 +750,137 @@ def render_table(machine, which):
     return "\n".join(out)
 
 
+def span(seconds):
+    if seconds < 60:
+        return "%ds" % round(seconds)
+    if seconds < 3600:
+        return "%dm" % round(seconds / 60)
+    if seconds < 86400:
+        return "%.1fh" % (seconds / 3600.0)
+    return "%.1fd" % (seconds / 86400.0)
+
+
+def as_run_data(entries):
+    """Observed traversals: how many times each edge was taken, and how long each state held."""
+    states = list(machine()["machine"]["slice"]["states"])
+    visits = {state: 0 for state in states}
+    dwell = {state: [] for state in states}
+    edges = {}
+    per_slice = {}
+    for entry in entries:
+        per_slice.setdefault(entry["letter"], []).append(entry)
+    for events in per_slice.values():
+        events.sort(key=lambda item: e_sort_key(item))
+        for index, entry in enumerate(events):
+            before = entry.get("from") or ""
+            after = entry.get("to") or ""
+            if after in visits and after != before:
+                visits[after] += 1
+            if after:
+                label = edges.setdefault((before, after), {})
+                label[entry["event"]] = label.get(entry["event"], 0) + 1
+            if index + 1 < len(events) and after in dwell:
+                first = datetime.strptime(entry["ts"], "%Y-%m-%d %H:%M:%S")
+                second = datetime.strptime(events[index + 1]["ts"], "%Y-%m-%d %H:%M:%S")
+                dwell[after].append(max(0.0, (second - first).total_seconds()))
+    return {"visits": visits, "dwell": dwell, "edges": edges, "slices": len(per_slice),
+            "events": len(entries),
+            "first": min(e_sort_key(item) for item in entries),
+            "last": max(e_sort_key(item) for item in entries)}
+
+
+def e_sort_key(entry):
+    return entry["ts"]
+
+
+def state_note(state, data):
+    mean = ""
+    if data["dwell"][state]:
+        total = sum(data["dwell"][state])
+        mean = "mean " + span(total / len(data["dwell"][state]))
+    bits = ["%d visit%s" % (data["visits"][state], "" if data["visits"][state] == 1 else "s")]
+    if mean:
+        bits.append(mean)
+    return bits
+
+
+def edge_label(events):
+    return ", ".join("%s x%d" % (name, count) for name, count in sorted(events.items()))
+
+
+def render_as_run_mermaid(data):
+    out = ["flowchart LR"]
+    if any(before == "" for before, _after in data["edges"]):
+        out.append('    start(["request"])')
+    for state in data["visits"]:
+        out.append('    %s["%s<br/>%s"]' % (state, state, "<br/>".join(state_note(state, data))))
+    for (before, after), events in sorted(data["edges"].items()):
+        out.append('    %s -->|"%s"| %s' % (before or "start", edge_label(events), after))
+    out.append("%% events: %d, slices: %d, %s to %s"
+               % (data["events"], data["slices"], data["first"], data["last"]))
+    return "\n".join(out)
+
+
+def render_as_run_dot(data):
+    out = ["digraph kwf {", "  rankdir=LR;", "  node [shape=box, style=rounded];"]
+    if any(before == "" for before, _after in data["edges"]):
+        out.append('  "start" [shape=point, label=""];')
+    for state in data["visits"]:
+        out.append('  "%s" [label="%s\\n%s"];'
+                   % (state, state, "\\n".join(state_note(state, data))))
+    for (before, after), events in sorted(data["edges"].items()):
+        out.append('  "%s" -> "%s" [label="%s"];' % (before or "start", after, edge_label(events)))
+    out.append("  // events: %d, slices: %d, %s to %s"
+               % (data["events"], data["slices"], data["first"], data["last"]))
+    out.append("}")
+    return "\n".join(out)
+
+
+def render_as_run_table(data):
+    out = ["  %-10s %-10s %-8s %s" % ("from", "to", "event", "count"), "  " + "-" * 56]
+    for (before, after), events in sorted(data["edges"].items()):
+        for name, count in sorted(events.items()):
+            out.append("  %-10s %-10s %-8s %d" % (before or "(start)", after, name, count))
+    out.append("")
+    out.append("  %-10s %-10s %s" % ("state", "visits", "mean dwell"))
+    out.append("  " + "-" * 56)
+    for state in data["visits"]:
+        mean = "-"
+        if data["dwell"][state]:
+            mean = span(sum(data["dwell"][state]) / len(data["dwell"][state]))
+        out.append("  %-10s %-10d %s" % (state, data["visits"][state], mean))
+    out.append("")
+    out.append("  events: %d, slices: %d, %s to %s"
+               % (data["events"], data["slices"], data["first"], data["last"]))
+    return "\n".join(out)
+
+
 def cmd_graph(store, opts):
-    machine = load_machine()
+    fmt = opts["format"] or "mermaid"
+    if fmt not in ("mermaid", "table", "dot"):
+        raise Usage("graph: --format must be mermaid, table or dot")
+    if opts["from_log"]:
+        if store is None:
+            raise Usage("graph --from-log needs a plan directory (--plan DIR)")
+        entries = read_events(store)
+        if opts["slice"]:
+            entries = [entry for entry in entries if entry["letter"] == opts["slice"]]
+        if not entries:
+            say("no events to draw" if opts["slice"] else "no events yet")
+            return 0
+        data = as_run_data(entries)
+        render = {"dot": render_as_run_dot, "table": render_as_run_table}.get(
+            fmt, render_as_run_mermaid)
+        print(render(data))
+        return 0
+    if fmt == "dot":
+        raise Usage("graph: dot is for --from-log; the design graph is mermaid or table")
+    table = load_machine()
     which = opts["diagram"] or "all"
     if which not in ("slice", "batch", "all"):
         raise Usage("graph: --diagram must be slice, batch or all")
-    fmt = opts["format"] or "mermaid"
-    if fmt not in ("mermaid", "table"):
-        raise Usage("graph: --format must be mermaid or table")
     names = ["slice", "batch"] if which == "all" else [which]
-    blocks = []
-    for name in names:
-        blocks.append((render_table if fmt == "table" else render_mermaid)(machine, name))
+    blocks = [(render_table if fmt == "table" else render_mermaid)(table, name) for name in names]
     print("\n\n".join(blocks))
     return 0
 
@@ -754,7 +891,8 @@ def parse(argv):
     opts = {"json": False, "plan": os.environ.get("KWF_PLAN") or os.getcwd(),
             "args": [], "brief": None, "msg": None, "subject": None, "commit": None,
             "reason": None, "log": None, "before": None, "after": None, "to": None,
-            "format": None, "diagram": None, "backfill": False, "why": None}
+            "format": None, "diagram": None, "backfill": False, "why": None,
+            "from_log": False, "slice": None}
     rest = []
     index = 0
     while index < len(argv):
@@ -763,13 +901,15 @@ def parse(argv):
             opts["json"] = True
         elif item == "--backfill":
             opts["backfill"] = True
+        elif item == "--from-log":
+            opts["from_log"] = True
         elif item == "--plan":
             index += 1
             if index >= len(argv):
                 raise Usage("--plan needs a directory")
             opts["plan"] = argv[index]
         elif item in ("--brief", "--msg", "--subject", "--commit", "--reason", "--log",
-                      "--before", "--after", "--to", "--format", "--diagram", "--why"):
+                      "--before", "--after", "--to", "--format", "--diagram", "--why", "--slice"):
             index += 1
             if index >= len(argv):
                 raise Usage("%s needs a value" % item)
@@ -799,10 +939,10 @@ def to_int(text):
 def main(argv):
     try:
         opts = parse(argv)
-        if opts["verb"] == "graph":
-            return cmd_graph(None, opts)
         plan = os.path.abspath(opts["plan"])
-        with Store(plan) as store:
+        # graph only reads: the design graph reads machine.toml, and --from-log reads events.
+        # Neither may create a directory or take the writer's lock.
+        with Store(plan, touch=(opts["verb"] != "graph")) as store:
             store.problem()
             verb = opts["verb"]
             if verb == "status":
@@ -823,6 +963,8 @@ def main(argv):
                 return cmd_fail(store, opts)
             if verb == "log":
                 return cmd_log(store, opts)
+            if verb == "graph":
+                return cmd_graph(store, opts)
             raise Usage("unknown verb '%s'" % verb)
     except Usage as exc:
         if str(exc):

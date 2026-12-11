@@ -38,9 +38,15 @@ kwf.py status [--json]                  the ledger, the directories, and any dis
        land ID --commit HASH            record a landing; the .slice moves to done/
        fail ID --reason TEXT [--log P]  record a failure; the .slice moves to failed/
        log [ID] [--json]                the event log: one JSON object per line, appended
-       graph [--format mermaid|table] [--diagram slice|batch|all]
+       graph [--format mermaid|table|dot] [--diagram slice|batch|all]
                                         the two state machines, rendered from machine.toml
+       graph --from-log [--slice ID] [--format mermaid|dot|table]
+                                        what ACTUALLY happened: edges with counts, dwell per slot
 ```
+
+Two graphs, two questions. Without `--from-log` you get the **design**: what is legal. With it you
+get the **record**: how many times each edge was taken and how long each state held -- the picture
+that shows work piling up on one edge, or a state nothing ever reaches.
 
 `docs/STATE.md` carries the rendered diagrams; `machine.toml` is the source and marks every edge
 **implemented** or **contract**, so the page shows what is built and what is only agreed. The table

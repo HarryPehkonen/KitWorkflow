@@ -27,6 +27,8 @@ Three mutations, three catches, no collateral red; the suite passed again after 
 | M8 | an implemented row (`queued --fail--> failed`) demoted to `contract` | 9 red: every fail-path test, the behaviour check, and the page -- the code and the table cannot disagree quietly |
 | M9 | the `--backfill` guard removed from `land` | 2 red: the refusal test, and the test that a refused verb writes no log line |
 | M10 | the event record dropped from `fail`/`land` | 2 red: the failure line's reason, and the JSONL read-back |
+| M11 | `--slice` filter ignored by `graph --from-log` | 1 red: the filter test |
+| M12 | dwell no longer measured from the timestamps | 1 red: the dwell test |
 
 M4's breadth is the point worth keeping: a table that is the source of both the picture and (later)
 the transitions fails loudly in every direction, rather than rendering a diagram nobody checks.

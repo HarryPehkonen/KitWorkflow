@@ -589,5 +589,101 @@ class EventLogIsJSONL(Base):
         self.assertEqual(lines[0], first)
 
 
+class AsRunGraph(Base):
+    def write_events(self, rows):
+        path = os.path.join(self.plan, "events.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row, sort_keys=True) + "\n")
+        return path
+
+    def test_an_empty_log_says_so_rather_than_drawing_nothing(self):
+        code, out, _ = self.kwf("graph", "--from-log")
+        self.assertEqual(code, 0)
+        self.assertIn("no events yet", out)
+
+    def test_mermaid_shows_every_edge_with_its_count(self):
+        self.add("A")
+        self.kwf("land", "A", "--commit", "abc1234", "--backfill")
+        code, out, _ = self.kwf("graph", "--from-log")
+        self.assertEqual(code, 0)
+        self.assertIn("flowchart LR", out)
+        self.assertIn('start -->|"queue x1"| queued', out)
+        self.assertIn('queued -->|"land x1"| landed', out)
+
+    def test_counts_aggregate_across_slices(self):
+        self.add("A")
+        self.add("B")
+        self.kwf("land", "A", "--commit", "abc1234", "--backfill")
+        self.kwf("land", "B", "--commit", "def5678", "--backfill")
+        code, out, _ = self.kwf("graph", "--from-log")
+        self.assertIn('queued -->|"land x2"| landed', out)
+        self.assertIn('start -->|"queue x2"| queued', out)
+
+    def test_dot_is_available_and_names_the_counts(self):
+        self.add("A")
+        code, out, _ = self.kwf("graph", "--from-log", "--format", "dot")
+        self.assertEqual(code, 0)
+        self.assertIn("digraph kwf {", out)
+        self.assertIn('"start" -> "queued" [label="queue x1"];', out)
+
+    def test_table_lists_edges_and_per_state_visits(self):
+        self.add("A")
+        code, out, _ = self.kwf("graph", "--from-log", "--format", "table")
+        self.assertEqual(code, 0)
+        self.assertIn("(start)", out)
+        self.assertIn("queue", out)
+        self.assertIn("state", out)
+        self.assertIn("running", out)
+
+    def test_slice_filter_draws_only_that_slices_path(self):
+        self.add("A")
+        self.add("B")
+        self.kwf("land", "A", "--commit", "abc1234", "--backfill")
+        self.kwf("land", "B", "--commit", "def5678", "--backfill")
+        code, out, _ = self.kwf("graph", "--from-log", "--slice", "A")
+        self.assertEqual(code, 0)
+        self.assertIn('start -->|"queue x1"| queued', out)
+        self.assertIn('queued -->|"land x1"| landed', out)
+
+    def test_dwell_comes_from_the_timestamps(self):
+        self.write_events([
+            {"ts": "2026-12-01 10:00:00", "event": "queue", "letter": "A",
+             "from": "", "to": "queued", "note": "first"},
+            {"ts": "2026-12-01 12:00:00", "event": "land", "letter": "A",
+             "from": "queued", "to": "landed", "commit": "abc1234"},
+        ])
+        code, out, _ = self.kwf("graph", "--from-log", "--format", "table")
+        self.assertEqual(code, 0)
+        self.assertIn("2.0h", out)
+        self.assertIn("2026-12-01 12:00:00", out)
+
+    def test_a_malformed_timestamp_is_refused_by_line(self):
+        path = self.write_events([
+            {"ts": "2026-12-01 10:00:00", "event": "queue", "letter": "A",
+             "from": "", "to": "queued"},
+        ])
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": "yesterday", "event": "land", "letter": "A"}) + "\n")
+        code, _, err = self.kwf("graph", "--from-log")
+        self.assertEqual(code, 2)
+        self.assertIn("line 2", err)
+        self.assertIn("YYYY-MM-DD", err)
+
+    def test_dot_without_the_log_is_refused_with_a_reason(self):
+        code, _, err = self.kwf("graph", "--format", "dot")
+        self.assertEqual(code, 2)
+        self.assertIn("dot is for --from-log", err)
+
+    def test_drawing_the_log_takes_no_lock_and_creates_nothing(self):
+        self.add("A")
+        lock = os.path.join(self.plan, ".kwf.lock")
+        if os.path.exists(lock):
+            os.remove(lock)
+        before = sorted(os.listdir(self.plan))
+        self.kwf("graph", "--from-log")
+        self.assertEqual(sorted(os.listdir(self.plan)), before)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
