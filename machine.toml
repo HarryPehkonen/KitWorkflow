@@ -219,6 +219,7 @@ event = "close"
 to = "gating"
 status = "contract"
 guard = "the driver said so, or an armed condition fired"
+predicates = ["armed_condition", "nothing_running", "main_behind", "gate_not_failed_on_head"]
 guard_by = ["I-8"]
 effect = "freeze the tip by hash; the batch is now closed; start the gate"
 

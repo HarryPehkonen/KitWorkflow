@@ -179,6 +179,10 @@ and Ninny is the tool that touches files.
 6. KitWorkflow requires the corresponding KitCI capability: a machine-readable run record carrying
    the commit, the tier, per-stage results, durations and machine load. Reading verdicts out of
    human-readable logs is prohibited by design.
+7. **A re-run on an unchanged commit is refused unless the previous verdict's class justifies it.**
+   Same commit, same tree, and a verdict classed `ours`: fix the cause first. A verdict classed
+   `instrument` or `environment` may be re-run, because re-running a measurement is not the same as
+   re-running a failure. This is the mechanical form of "never re-run an unchanged tree and hope".
 
 ### FR-6 Failure handling and the blocked state
 
@@ -355,6 +359,31 @@ KitWorkflow is compatible with it, not a replacement that renames everything. Wh
    says plainly that it is a contract edge and not yet real.
 4. A refusal names the state, the table's own reason, and the escape.
 5. Deleting a row removes the capability. That is the property no amount of documentation has.
+6. **A guard is a list of named predicates, never an expression.** The table names which predicates
+   gate an edge (`armed_condition`, `nothing_running`, `main_behind`, `gate_not_failed_on_head`);
+   the code implements each name; configuration supplies only the numbers a predicate needs
+   (`main-older-than: 6h`, `unproven-slices: 4`) and whether the condition is armed. No regex, no
+   scripting, no expression language: the set of ways an edge can fire has to be enumerable, or no
+   test can say which condition fired.
+
+### FR-14 "Is anything due" is a question, not a scheduler
+
+1. KitWorkflow decides nothing on a timer. The timer belongs to whatever host runs the driver; the
+   rule -- given the record, is anything due, and why -- belongs here. This is the same split as
+   FR-2.5: honouring an armed condition is the tool's job, inventing a schedule is not.
+2. There is one read verb, `due`, answering either one line of reason or "nothing due", with a JSON
+   mode. Every agent system can run a command and read stdout, which is the whole adapter strategy:
+   an adapter for one particular host would work with one host.
+3. **`due` is not a new decision mechanism.** Under FR-13 the predicates are the guards on an edge,
+   so `due` reports the first legal edge whose guard is satisfied -- for PROTEKT, the guard on B2
+   (`collecting --close--> gating`) -- and names the predicates that made it true. It adds no rule of
+   its own.
+4. **"Nothing due" must be provable**, not merely the absence of a match: a test constructs a record
+   where each predicate is individually false and requires that answer, and a sabotage test makes it
+   true again. A verb that can always say "nothing" and never be caught is worse than no verb.
+5. The facts the predicates need must exist in the record before the verb does: what a batch is and
+   whether it closed, a verdict bound to a commit, when the integration branch last moved, and the
+   verdict's class. Until those are recorded, `due` cannot be honest, and it is not built.
 
 ## 5. Non-functional requirements
 
