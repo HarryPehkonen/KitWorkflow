@@ -17,9 +17,9 @@ stateDiagram-v2
     [*] --> queued
     queued --> queued : S1 queue [implemented]
     queued --> queued : S2 move [implemented]
-    queued --> running : S3 start [contract]
-    running --> landed : S4 run-ok [contract]
-    running --> failed : S5 run-fail [contract]
+    queued --> running : S3 start [implemented]
+    running --> landed : S4 run-ok [implemented]
+    running --> failed : S5 run-fail [implemented]
     running --> queued : S6 defer [contract]
     failed --> queued : S7 retry [contract]
     failed --> failed : S8 park [contract]

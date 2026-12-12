@@ -29,6 +29,7 @@ intended exits 1 and says so.
 
 import fcntl
 import json
+import subprocess
 from datetime import datetime
 import os
 import re
@@ -47,6 +48,7 @@ DEFAULT_PATHS = {
     "done": "done",
     "failed": "failed",
     "events": "events.jsonl",
+    "runs": "runs",
 }
 HASH_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
@@ -89,7 +91,7 @@ def load_paths(plan):
         except Exception as exc:  # noqa: BLE001 - any parse fault is a configuration fault
             raise Usage("workflow.toml cannot be read: %s (%s)" % (config, exc))
         for key in data:
-            if key != "paths":
+            if key not in ("paths", "run"):
                 raise Usage("workflow.toml: unknown table [%s]" % key)
         given = data.get("paths", {})
         if not isinstance(given, dict):
@@ -611,6 +613,158 @@ def read_events(store):
     return entries
 
 
+def load_run_config(plan):
+    """[run] in workflow.toml: the repo to work in, the branch to push, and the two commands."""
+    cfg = {"repo": "", "branch": "dev", "delegate": "", "gate": "", "push": True}
+    config = os.path.join(plan, "workflow.toml")
+    if os.path.exists(config):
+        try:
+            import tomllib
+            with open(config, "rb") as f:
+                data = tomllib.load(f)
+        except Exception as exc:  # noqa: BLE001
+            raise Usage("workflow.toml cannot be read: %s" % exc)
+        given = data.get("run", {})
+        if not isinstance(given, dict):
+            raise Usage("workflow.toml: [run] must be a table")
+        for key, value in given.items():
+            if key not in cfg:
+                raise Usage("workflow.toml [run]: unknown key '%s'" % key)
+            cfg[key] = value
+    for key in ("repo", "delegate", "gate"):
+        if not cfg[key]:
+            raise Usage("workflow.toml [run] needs '%s'" % key)
+        if not isinstance(cfg[key], str):
+            raise Usage("workflow.toml [run]: '%s' must be a string" % key)
+    if not isinstance(cfg["push"], bool):
+        raise Usage("workflow.toml [run]: 'push' must be true or false")
+    cfg["repo"] = cfg["repo"] if os.path.isabs(cfg["repo"]) else os.path.join(plan, cfg["repo"])
+    cfg["repo"] = os.path.abspath(cfg["repo"])
+    if not os.path.isdir(os.path.join(cfg["repo"], ".git")):
+        raise Usage("[run] repo %s is not a git working tree" % cfg["repo"])
+    return cfg
+
+
+def git(repo, *args):
+    proc = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
+def transcript(store, letter, attempt, kind, proc):
+    """The tape: what the command said, kept verbatim, referenced by path from the event."""
+    directory = store.paths["runs"]
+    os.makedirs(directory, exist_ok=True)
+    base = os.path.join(directory, "%s-a%d-%s" % (letter, attempt, kind))
+    with open(base + ".out", "w", encoding="utf-8") as f:
+        f.write(proc.stdout)
+    with open(base + ".err", "w", encoding="utf-8") as f:
+        f.write(proc.stderr)
+    return base
+
+
+def pick_next(store):
+    files = store.queue_files()
+    for path in files:
+        letter = slice_letter(path)
+        if letter and (store.find(letter) or {}).get("state", "queued") == "queued":
+            return letter
+    return ""
+
+
+def cmd_run(store, opts):
+    """One slice, end to end: claim, delegate, commit, gate, push, record.
+
+    The delegate never commits; the harness does. The gate runs on the commit, and its verdict is
+    accepted only while HEAD is still that commit.
+    """
+    cfg = load_run_config(store.plan)
+    letter = opts["args"][0] if opts["args"] else pick_next(store)
+    if not letter:
+        say("nothing queued")
+        return 0
+    row = store.find(letter)
+    if row is None:
+        raise Refused("run: no ledger row for '%s'" % letter)
+    require_legal(letter, row["state"], "start")
+
+    claimed = store.paths["claimed"]
+    for root, _dirs, names in os.walk(claimed):
+        if any(name.endswith(".slice") for name in names):
+            raise Guard("a slice is already claimed under %s; one at a time" % root)
+    code, dirty, _ = git(cfg["repo"], "status", "--porcelain")
+    if code != 0:
+        raise Usage("run: %s is not a usable git tree" % cfg["repo"])
+    if dirty:
+        raise Guard("the tree is dirty; commit or stash first, then run:\n%s" % dirty)
+
+    def failed(reason, tape, commit=""):
+        require_legal(letter, "running", "run-fail")
+        store.upsert(letter, state="failed", note=reason)
+        store.move_slices(letter, "failed")
+        store.record("run-fail", letter, "running", "failed", reason, exec=tape, commit=commit)
+        say("FAILED %s: %s%s" % (letter, reason, (" [%s]" % tape) if tape else ""))
+        return 1
+
+    claim = os.path.join(claimed, "kwf-%d" % os.getpid())
+    os.makedirs(claim, exist_ok=True)
+    brief = ""
+    for path in store.slices(letter):
+        brief = slice_fields(path)["brief"]
+        os.replace(path, os.path.join(claim, os.path.basename(path)))
+    store.record("start", letter, "queued", "running")
+    base = git(cfg["repo"], "rev-parse", "HEAD")[1]
+    say("%s: claimed, base %s" % (letter, base[:7]))
+
+    env = dict(os.environ, KWF_SLICE=letter, KWF_REPO=cfg["repo"], KWF_ATTEMPT="1",
+               KWF_BRIEF=brief if os.path.isabs(brief) else os.path.join(store.plan, brief))
+    attempt = 1
+    proc = subprocess.run(cfg["delegate"], shell=True, cwd=cfg["repo"], env=env,
+                          capture_output=True, text=True)
+    tape = transcript(store, letter, attempt, "delegate", proc)
+    if proc.returncode != 0:
+        return failed("the delegate failed (exit %d)" % proc.returncode, tape)
+
+    if not git(cfg["repo"], "status", "--porcelain")[1]:
+        return failed("the delegate exited 0 but changed nothing; there is nothing to land", tape)
+
+    subject = (store.find(letter) or {}).get("subject") or letter
+    git(cfg["repo"], "add", "-A")
+    code, _, err = git(cfg["repo"], "commit", "-q", "--no-verify", "-m",
+                       "%s (%s)" % (subject, letter))
+    if code != 0:
+        return failed("the harness could not commit: %s" % err, tape)
+    head = git(cfg["repo"], "rev-parse", "HEAD")[1]
+    say("%s: committed %s" % (letter, head[:7]))
+
+    env["KWF_COMMIT"] = head
+    gate = subprocess.run(cfg["gate"], shell=True, cwd=cfg["repo"], env=env,
+                          capture_output=True, text=True)
+    gtape = transcript(store, letter, attempt, "gate", gate)
+    if gate.returncode != 0:
+        return failed("the gate refused this commit (exit %d)" % gate.returncode, gtape, head)
+    now = git(cfg["repo"], "rev-parse", "HEAD")[1]
+    if now != head:
+        return failed("the tree moved during the gate (gated %s, HEAD is now %s); "
+                      "the verdict is void" % (head[:7], now[:7]), gtape, head)
+
+    if cfg["push"]:
+        git(cfg["repo"], "push", "-q", "--no-verify", "origin",
+            "HEAD:refs/heads/%s" % cfg["branch"])
+        remote = git(cfg["repo"], "ls-remote", "origin", "refs/heads/%s" % cfg["branch"])[1]
+        remote = remote.split()[0] if remote else ""
+        if remote != head:
+            return failed("the push was not confirmed: local %s, origin/%s %s"
+                          % (head[:7], cfg["branch"], remote[:7] or "unreadable"), gtape, head)
+
+    store.upsert(letter, state="landed", commit=head)
+    store.move_slices(letter, "done")
+    require_legal(letter, "running", "run-ok")
+    store.record("run-ok", letter, "running", "landed", "fast tier green",
+                 commit=head, exec=gtape)
+    say("LANDED %s %s" % (letter, head[:7]))
+    return 0
+
+
 def cmd_log(store, opts):
     """The event log: one JSON object per line, appended. Evidence, never state."""
     entries = read_events(store)
@@ -961,6 +1115,8 @@ def main(argv):
                 return cmd_land(store, opts)
             if verb == "fail":
                 return cmd_fail(store, opts)
+            if verb == "run":
+                return cmd_run(store, opts)
             if verb == "log":
                 return cmd_log(store, opts)
             if verb == "graph":
@@ -971,7 +1127,7 @@ def main(argv):
             sys.stderr.write("kwf: %s\n" % exc)
         script = os.path.basename(sys.argv[0])
         sys.stderr.write(
-            "usage: %s status|next|show|add|move|land|fail|log|graph [options] [--plan DIR] [--json]\n" % script)
+            "usage: %s status|next|show|add|move|run|land|fail|log|graph [options] [--plan DIR] [--json]\n" % script)
         return 2
     except Guard as exc:
         sys.stderr.write("kwf: STOPPED: %s\n" % exc)

@@ -29,6 +29,9 @@ Three mutations, three catches, no collateral red; the suite passed again after 
 | M10 | the event record dropped from `fail`/`land` | 2 red: the failure line's reason, and the JSONL read-back |
 | M11 | `--slice` filter ignored by `graph --from-log` | 1 red: the filter test |
 | M12 | dwell no longer measured from the timestamps | 1 red: the dwell test |
+| M12b | `move` and `status` kept their I-4 guard but the transitions file lost the row | (covered by the invariant sweep) |
+| M13 | the executor accepts a slice whose code never changed | 1 red: `test_every_state_can_reach_a_terminal_state` is unaffected; the executor test fails |
+| M14 | the push result is assumed instead of read back | 1 red: the landing is recorded although the remote never moved |
 
 M4's breadth is the point worth keeping: a table that is the source of both the picture and (later)
 the transitions fails loudly in every direction, rather than rendering a diagram nobody checks.

@@ -35,7 +35,10 @@ kwf.py status [--json]                  the ledger, the directories, and any dis
                                         queue a slice; refuses a missing brief or a reused id
        move ID --before ID | --after ID | --to N
                                         reorder QUEUED slices only; a started slice is refused
-       land ID --commit HASH            record a landing; the .slice moves to done/
+       run [ID]                         take the next slice end to end: claim, delegate, commit,
+                                        gate, push, record. The harness commits; never the delegate
+       land ID --commit HASH [--backfill] [--why TEXT]
+                                        record a landing; a queued slice needs --backfill and a reason
        fail ID --reason TEXT [--log P]  record a failure; the .slice moves to failed/
        log [ID] [--json]                the event log: one JSON object per line, appended
        graph [--format mermaid|table|dot] [--diagram slice|batch|all]
@@ -75,6 +78,24 @@ S=$(mktemp -d); mkdir -p "$S/briefs"; printf 'do the thing\n' > "$S/briefs/A.txt
 
 Nothing outside `$S` is touched. `status` reports any place where the ledger and the directories
 disagree, and changes nothing.
+
+Say what `kwf` may run in `workflow.toml`:
+
+```toml
+[run]
+repo = "../repo"          # the working tree (required)
+branch = "dev"            # where a landed commit is pushed
+delegate = "stub-agent"   # the coding agent, run with KWF_SLICE/KWF_BRIEF/KWF_REPO set
+gate = "stub-gate"        # the gate, run with KWF_COMMIT set to the exact commit
+push = true
+```
+
+## Walkthrough
+
+`./tests/walkthrough.sh` builds a throwaway scene -- real git, a real bare remote, a stub agent and
+a stub gate -- runs one slice end to end, and throws it away. `KWF_KEEP=1` keeps the scene and prints
+where it is. The test asserts the landing landed, a refused gate did not move the remote, a dirty
+tree was refused before anything was claimed, and nothing outside the scene changed.
 
 ## Why it is separate from KitCI
 
