@@ -86,9 +86,29 @@ Say what `kwf` may run in `workflow.toml`:
 repo = "../repo"          # the working tree (required)
 branch = "dev"            # where a landed commit is pushed
 delegate = "stub-agent"   # the coding agent, run with KWF_SLICE/KWF_BRIEF/KWF_REPO set
-gate = "stub-gate"        # the gate, run with KWF_COMMIT set to the exact commit
+gate = "quick"            # which gate profile this stage demands
 push = true
+timeout = 900             # seconds per command, 0 for none
+
+[gate.quick]
+cmd = "spellcheck && linkcheck"
+
+[gate.heavy]
+cmd = "render && a11y && publish-dry-run"
 ```
+
+A gate is a named profile: the cheap one runs per slice, the heavy one belongs to the batch stage
+(not yet built). The commands are the project's; the names are what the machine's edges refer to.
+
+## Three projects, no code change
+
+`tests/test_projects.py` runs the same executor against three made-up projects that share nothing
+with PROTEKT -- a static recipe site (`draft` -> `published`), a small data pipeline (`staging` ->
+`prod`, gated by a JSON check in the repo), and a policy document set (`edits` -> `issued`). Each
+lands, and each fails the same seven ways: red gate, failing delegate, idle delegate, hanging
+delegate, dirty tree, missing remote, and a heavy profile that must never run at the slice stage.
+
+The only difference between those scenes is their `workflow.toml` and their commands.
 
 ## Walkthrough
 

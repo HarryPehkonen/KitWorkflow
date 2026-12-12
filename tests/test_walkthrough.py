@@ -73,13 +73,17 @@ class Scene:
         return path
 
     def write_config(self, gate, push=True):
-        body = ('[run]\n'
-                'repo = "%s"\n'
-                'branch = "dev"\n'
-                'delegate = "%s"\n'
-                'gate = "%s"\n'
-                'push = %s\n' % (self.work, os.path.join(self.root, "stub-agent"),
-                                  os.path.join(self.root, gate), "true" if push else "false"))
+        body = """[run]
+repo = "%s"
+branch = "dev"
+delegate = "%s"
+gate = "quick"
+push = %s
+
+[gate.quick]
+cmd = "%s"
+""" % (self.work, os.path.join(self.root, "stub-agent"),
+       "true" if push else "false", os.path.join(self.root, gate))
         with open(os.path.join(self.plan, "workflow.toml"), "w", encoding="utf-8") as f:
             f.write(body)
 

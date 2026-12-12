@@ -91,7 +91,7 @@ def load_paths(plan):
         except Exception as exc:  # noqa: BLE001 - any parse fault is a configuration fault
             raise Usage("workflow.toml cannot be read: %s (%s)" % (config, exc))
         for key in data:
-            if key not in ("paths", "run"):
+            if key not in ("paths", "run", "gate"):
                 raise Usage("workflow.toml: unknown table [%s]" % key)
         given = data.get("paths", {})
         if not isinstance(given, dict):
@@ -615,7 +615,8 @@ def read_events(store):
 
 def load_run_config(plan):
     """[run] in workflow.toml: the repo to work in, the branch to push, and the two commands."""
-    cfg = {"repo": "", "branch": "dev", "delegate": "", "gate": "", "push": True}
+    cfg = {"repo": "", "branch": "dev", "delegate": "", "gate": "", "push": True,
+           "timeout": 0, "profiles": {}}
     config = os.path.join(plan, "workflow.toml")
     if os.path.exists(config):
         try:
@@ -631,6 +632,10 @@ def load_run_config(plan):
             if key not in cfg:
                 raise Usage("workflow.toml [run]: unknown key '%s'" % key)
             cfg[key] = value
+        for name, table in data.get("gate", {}).items():
+            if not isinstance(table, dict) or not isinstance(table.get("cmd"), str):
+                raise Usage("workflow.toml [gate.%s] needs cmd = \"...\"" % name)
+            cfg["profiles"][name] = table["cmd"]
     for key in ("repo", "delegate", "gate"):
         if not cfg[key]:
             raise Usage("workflow.toml [run] needs '%s'" % key)
@@ -638,11 +643,32 @@ def load_run_config(plan):
             raise Usage("workflow.toml [run]: '%s' must be a string" % key)
     if not isinstance(cfg["push"], bool):
         raise Usage("workflow.toml [run]: 'push' must be true or false")
+    if not isinstance(cfg["timeout"], int) or cfg["timeout"] < 0:
+        raise Usage("workflow.toml [run]: 'timeout' must be whole seconds, 0 for none")
+    if cfg["gate"] not in cfg["profiles"]:
+        raise Usage("workflow.toml [run]: no [gate.%s] profile" % cfg["gate"])
     cfg["repo"] = cfg["repo"] if os.path.isabs(cfg["repo"]) else os.path.join(plan, cfg["repo"])
     cfg["repo"] = os.path.abspath(cfg["repo"])
     if not os.path.isdir(os.path.join(cfg["repo"], ".git")):
         raise Usage("[run] repo %s is not a git working tree" % cfg["repo"])
     return cfg
+
+
+
+def run_shell(cmd, cwd, env, timeout=0):
+    """Run a command; on a timeout, report it as exit 124 with the reason attached."""
+    try:
+        proc = subprocess.run(cmd, shell=True, cwd=cwd, env=env, capture_output=True, text=True,
+                              timeout=(timeout or None))
+        return proc, ""
+    except subprocess.TimeoutExpired as exc:
+        def text(value):
+            if isinstance(value, bytes):
+                return value.decode("utf-8", "replace")
+            return value or ""
+        reason = "timed out after %ds" % timeout
+        return subprocess.CompletedProcess(cmd, 124, text(exc.stdout),
+                                           text(exc.stderr) + "\n" + reason), reason
 
 
 def git(repo, *args):
@@ -718,9 +744,10 @@ def cmd_run(store, opts):
     env = dict(os.environ, KWF_SLICE=letter, KWF_REPO=cfg["repo"], KWF_ATTEMPT="1",
                KWF_BRIEF=brief if os.path.isabs(brief) else os.path.join(store.plan, brief))
     attempt = 1
-    proc = subprocess.run(cfg["delegate"], shell=True, cwd=cfg["repo"], env=env,
-                          capture_output=True, text=True)
+    proc, timed = run_shell(cfg["delegate"], cfg["repo"], env, cfg["timeout"])
     tape = transcript(store, letter, attempt, "delegate", proc)
+    if timed:
+        return failed("the delegate " + timed, tape)
     if proc.returncode != 0:
         return failed("the delegate failed (exit %d)" % proc.returncode, tape)
 
@@ -737,9 +764,10 @@ def cmd_run(store, opts):
     say("%s: committed %s" % (letter, head[:7]))
 
     env["KWF_COMMIT"] = head
-    gate = subprocess.run(cfg["gate"], shell=True, cwd=cfg["repo"], env=env,
-                          capture_output=True, text=True)
+    gate, timed = run_shell(cfg["profiles"][cfg["gate"]], cfg["repo"], env, cfg["timeout"])
     gtape = transcript(store, letter, attempt, "gate", gate)
+    if timed:
+        return failed("the gate " + timed, gtape, head)
     if gate.returncode != 0:
         return failed("the gate refused this commit (exit %d)" % gate.returncode, gtape, head)
     now = git(cfg["repo"], "rev-parse", "HEAD")[1]

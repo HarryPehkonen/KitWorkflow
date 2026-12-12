@@ -32,6 +32,8 @@ Three mutations, three catches, no collateral red; the suite passed again after 
 | M12b | `move` and `status` kept their I-4 guard but the transitions file lost the row | (covered by the invariant sweep) |
 | M13 | the executor accepts a slice whose code never changed | 1 red: `test_every_state_can_reach_a_terminal_state` is unaffected; the executor test fails |
 | M14 | the push result is assumed instead of read back | 1 red: the landing is recorded although the remote never moved |
+| M15 | a timeout reported as a plain delegate failure | 3 red: the timeout scenario in each project |
+| M16 | the gate profile name run as if it were the command | 6 red: every landing scenario, because no gate could answer |
 
 M4's breadth is the point worth keeping: a table that is the source of both the picture and (later)
 the transitions fails loudly in every direction, rather than rendering a diagram nobody checks.
