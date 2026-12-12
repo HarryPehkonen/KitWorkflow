@@ -5,6 +5,26 @@ Origin: Harri Pehkonen's messages of 2026-12-07, plus derived requirements marke
 This document is the authority. Where it is silent, the answer is "not decided", not a default
 invented by an implementer.
 
+## 0. The model, in ten lines
+
+The whole design, before any detail below. If a requirement below cannot be traced to one of these
+lines, it is either an elaboration or it does not belong.
+
+1. A **request** is accepted by the owner and enters a **queue**, in order.
+2. The queue yields **one slice at a time**. A slice is a brief plus the work that satisfies it.
+3. A slice **runs**: a delegate changes the tree, the **harness commits** it, a gate checks that commit.
+4. A **gate** is a named set of checks with a weight: cheap gates per slice, expensive ones per batch.
+5. A **verdict** is (gate, result, class) attached to a commit hash. No verdict for this hash, no landing.
+6. A **batch** is the slices closed together; closing it starts the heavy gate on the batch's tip.
+7. **Landing** is: push that proven hash to the integration line, read it back, compare.
+8. Everything that happened is appended to the **event log**; the **ledger** holds only where each
+   slice is now.
+9. **Configuration** names the paths, the branches, the gate commands and which model does which
+   task. No project's words are in the code.
+10. One file, a handful of verbs, one record, one log.
+
+PROTEKT is a configuration of this. So is any other project, including one with no compiler at all.
+
 ## 1. Purpose
 
 A work process exists in which a codebase is improved through **rounds**, each round carried by a
